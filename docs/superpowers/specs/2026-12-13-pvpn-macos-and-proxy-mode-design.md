@@ -474,6 +474,14 @@ warning names the profile and the key, appears in the daemon log, the TUI Profil
 tab and `pvpnctl profiles`, and never prevents startup (D12). `Config.Save` must
 round-trip `[[profile]]` and `[proxy]` unchanged; the plan includes a test for this.
 
+Note for the plan: pVPN's `config.Load` uses BurntSushi/toml's struct `Decode`,
+which fails the whole file on any type mismatch and drops unknown sections. A naive
+`[]ProfileConfig` struct field would therefore violate D12 — one malformed profile
+would stop startup, and unknown keys would be lost on `Save`. The new sections are
+instead decoded leniently: each profile as a `toml.Primitive` validated on its own,
+with `MetaData.Undecoded()` for unknown-key detection. The round-trip and
+skip-with-warning tests cover this.
+
 ### 9.2 Resolution
 
 - `fastest` and `country:CC` with filters: build an `api.ServerFilter` (country and
@@ -482,8 +490,10 @@ round-trip `[[profile]]` and `[proxy]` unchanged; the plan includes a test for t
 - `city:CC/City`: the same, applied to servers whose `LogicalServer.City` matches
   (case-insensitive, exact) after the country filter. `ServerFilter` has no city
   field, and `SearchQuery` is fuzzy, so it isn't used.
-- `server:NAME`: the existing `api.FindServerByName`. It fails with a clear reason if
-  the server is offline or above the user's tier.
+- `server:NAME`: look the server up with the existing `api.FindServerByName` (a
+  name-only match), then the resolver checks it with `IsOnline()` and
+  `EffectiveTier()` and fails with a clear reason if it is offline or above the
+  user's tier.
 - If nothing matches, the resolver runs a second pass ignoring tier. A match there
   means "This profile needs a paid plan"; otherwise the result is "No online server
   matches this profile". The TUI marks profiles that need a paid plan.
