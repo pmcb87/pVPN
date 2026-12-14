@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/YourDoritos/pvpn/internal/config"
 	"github.com/YourDoritos/pvpn/internal/ipc"
 	"github.com/YourDoritos/pvpn/internal/network"
+	"github.com/YourDoritos/pvpn/internal/profile"
 	"github.com/YourDoritos/pvpn/internal/vpn"
 )
 
@@ -69,6 +71,12 @@ type Daemon struct {
 	// in Run; nil in tests, which keeps them independent of on-disk
 	// state.
 	serverCache *api.ServerCache
+
+	// Live stats (M3), guarded by mu. rates averages the byte-rate of
+	// successive Stats() samples; latencyMS is the most recent DNS-probe
+	// RTT. Both are reset at the top of doConnect for a new connection.
+	rates     rateTracker
+	latencyMS int64
 
 	listener net.Listener
 	sleepMon netEvents
@@ -131,6 +139,11 @@ func (d *Daemon) Run(socketPath string) error {
 	}
 
 	log.Printf("Daemon listening on %s", socketPath)
+
+	// Surface any profiles skipped at load (D12): a malformed [[profile]]
+	// is skipped-with-warning, never a startup failure, so the only place
+	// the user learns about it is the daemon log.
+	logProfileWarnings(d.cfg.ProfileWarnings)
 
 	// Pin the API client's resolver to the IPs written on the last
 	// successful connect. At boot, the preboot kill switch blocks DNS
@@ -363,6 +376,22 @@ func (d *Daemon) doAutoConnect() {
 		return
 	}
 
+	// A configured auto-connect profile takes precedence over the smart
+	// last-country heuristic. Resolve it through the same profile path a
+	// manual `connect --profile` uses, so overrides apply identically.
+	if name := d.cfg.Connection.AutoConnectProfile; name != "" {
+		server, protocol, mode, ov, err := d.resolveProfileConnect(name, "")
+		if err != nil {
+			log.Printf("Auto-connect profile %q: %v", name, err)
+			return
+		}
+		log.Printf("Auto-connecting to profile %q -> %s (%s)...", name, server.Name, server.ExitCountry)
+		if err := d.doConnect(server, protocol, mode, ov); err != nil {
+			log.Printf("Auto-connect failed: %v", err)
+		}
+		return
+	}
+
 	// Smart auto-connect: use last country + saved filters to find best server
 	filter := api.ServerFilter{
 		OnlineOnly: true,
@@ -392,7 +421,7 @@ func (d *Daemon) doAutoConnect() {
 	}
 
 	log.Printf("Auto-connecting to %s (%s)...", server.Name, server.ExitCountry)
-	if err := d.doConnect(server, d.cfg.Connection.Protocol, d.cfg.Connection.Mode); err != nil {
+	if err := d.doConnect(server, d.cfg.Connection.Protocol, d.cfg.Connection.Mode, nil); err != nil {
 		log.Printf("Auto-connect failed: %v", err)
 	}
 }
@@ -491,9 +520,39 @@ func (d *Daemon) cmdStatus() *ipc.Response {
 		if data.Mode == "proxy" {
 			data.ProxySOCKS5, data.ProxyHTTP = conn.ProxyAddrs()
 		}
+		// Live stats (M3): rates/latency come from daemon-side tracking;
+		// exit IP from the connected server; proxied-connection count only
+		// in proxy mode. Populated only when fully connected.
+		if info.State == vpn.StateConnected {
+			proxyActive := 0
+			if data.Mode == "proxy" {
+				proxyActive = conn.ProxyActiveConns()
+			}
+			d.fillLiveStats(&data, info.ExitIP, proxyActive)
+		}
 	}
 
 	return &ipc.Response{OK: true, Data: ipc.MarshalData(data)}
+}
+
+// fillLiveStats populates the M3 live-stats fields on data. rx/tx rates and the
+// latency RTT are read from the daemon's own tracking (guarded by mu); the exit
+// IP and proxied-connection count are gathered by the caller. ProxyActive is
+// only meaningful in proxy mode. Pure wrt the connection, so it is unit-testable
+// without a live tunnel.
+func (d *Daemon) fillLiveStats(data *ipc.StatusData, exitIP string, proxyActive int) {
+	d.mu.RLock()
+	rx, tx := d.rates.Rates()
+	lat := d.latencyMS
+	d.mu.RUnlock()
+
+	data.RxRate = rx
+	data.TxRate = tx
+	data.LatencyMS = lat
+	data.ExitIP = exitIP
+	if data.Mode == "proxy" {
+		data.ProxyActive = proxyActive
+	}
 }
 
 func (d *Daemon) cmdConnect(params json.RawMessage) *ipc.Response {
@@ -510,36 +569,53 @@ func (d *Daemon) cmdConnect(params json.RawMessage) *ipc.Response {
 		return &ipc.Response{OK: false, Error: "no servers loaded (not authenticated?)"}
 	}
 
-	// Find the requested server
-	var server *api.LogicalServer
-	if p.Server == "fastest" || p.Server == "" {
-		server = api.FindFastestServer(servers, api.ServerFilter{OnlineOnly: true}, d.userTier())
-	} else {
-		server = api.FindServerByName(servers, p.Server)
-		if server == nil {
-			// Try as country code
-			server = api.FindFastestServer(servers, api.ServerFilter{
-				Country: p.Server, OnlineOnly: true,
-			}, d.userTier())
+	var (
+		server   *api.LogicalServer
+		protocol string
+		mode     string
+		ov       *featureOverride
+	)
+
+	if p.Profile != "" {
+		// Profile path: resolve the named profile to a server + effective
+		// protocol/mode + per-connect overrides. Errors (unknown name,
+		// needs-paid, no-match/offline) reach the client synchronously.
+		var err error
+		server, protocol, mode, ov, err = d.buildProfileConnect(p)
+		if err != nil {
+			return &ipc.Response{OK: false, Error: err.Error()}
 		}
-	}
+	} else {
+		// Find the requested server
+		if p.Server == "fastest" || p.Server == "" {
+			server = api.FindFastestServer(servers, api.ServerFilter{OnlineOnly: true}, d.userTier())
+		} else {
+			server = api.FindServerByName(servers, p.Server)
+			if server == nil {
+				// Try as country code
+				server = api.FindFastestServer(servers, api.ServerFilter{
+					Country: p.Server, OnlineOnly: true,
+				}, d.userTier())
+			}
+		}
 
-	if server == nil {
-		return &ipc.Response{OK: false, Error: fmt.Sprintf("server not found: %s", p.Server)}
-	}
+		if server == nil {
+			return &ipc.Response{OK: false, Error: fmt.Sprintf("server not found: %s", p.Server)}
+		}
 
-	protocol := p.Protocol
-	if protocol == "" {
-		protocol = d.cfg.Connection.Protocol
+		protocol = p.Protocol
+		if protocol == "" {
+			protocol = d.cfg.Connection.Protocol
+		}
+		mode = resolveMode(p.Mode, d.cfg.Connection.Mode)
 	}
-	mode := resolveMode(p.Mode, d.cfg.Connection.Mode)
 
 	// Connect in background, return immediately. The doConnect context
 	// is derived from d.ctx so daemon shutdown cancels it, and capped
 	// at connectTimeout so a stuck attempt doesn't hang forever.
 	log.Printf("Connecting to %s (%s)...", server.Name, server.ExitCountry)
 	go func() {
-		if err := d.doConnect(server, protocol, mode); err != nil {
+		if err := d.doConnect(server, protocol, mode, ov); err != nil {
 			log.Printf("Connect failed: %v", err)
 			d.broadcast(&ipc.Event{
 				Type: "state-changed",
@@ -562,7 +638,153 @@ func resolveMode(paramMode, cfgMode string) string {
 	return cfgMode
 }
 
-func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) error {
+// firstNonEmpty returns the first non-empty string, or "" if all are empty.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// featureOverride holds the profile fields that override the globals for one
+// connect. A nil pointer / "" means "inherit"; a nil *featureOverride means no
+// profile was requested (the existing non-profile path).
+type featureOverride struct {
+	protocol  string
+	mode      string
+	netshield *int
+	portFwd   *bool
+	killSw    *bool
+}
+
+// buildProfileConnect reloads config (to pick up TUI edits, mirroring the
+// fresh-config contract the rest of the connect path relies on) and resolves
+// the requested profile to a server + effective protocol/mode + overrides.
+func (d *Daemon) buildProfileConnect(p ipc.ConnectParams) (*api.LogicalServer, string, string, *featureOverride, error) {
+	d.cfg.Reload()
+	logProfileWarnings(d.cfg.ProfileWarnings)
+	return d.resolveProfileConnect(p.Profile, p.Mode)
+}
+
+// resolveProfileConnect finds the profile named name (case-insensitive) in the
+// current config, resolves it to a server for the user's tier, and derives the
+// effective protocol/mode plus the per-connect override. It does NOT reload
+// (buildProfileConnect does), which keeps it unit-testable without disk state.
+//
+// Resolution precedence: profile mode wins, then the request's --mode, then the
+// configured mode; protocol is the profile's, else the configured one.
+func (d *Daemon) resolveProfileConnect(name, reqMode string) (*api.LogicalServer, string, string, *featureOverride, error) {
+	prof, ok := d.findProfile(name)
+	if !ok {
+		return nil, "", "", nil, fmt.Errorf("unknown profile %q (available: %s)", name, d.profileNames())
+	}
+
+	d.mu.RLock()
+	servers := d.serverList
+	tier := 0
+	if d.vpnInfo != nil {
+		tier = d.vpnInfo.VPN.MaxTier
+	}
+	d.mu.RUnlock()
+
+	server, err := profile.Resolve(servers, prof, tier)
+	if err != nil {
+		// Return the resolver's error verbatim so §12 messaging (needs-paid,
+		// no-match, offline) and errors.Is(ErrNeedsPaid) are preserved.
+		return nil, "", "", nil, err
+	}
+
+	protocol := firstNonEmpty(prof.Protocol, d.cfg.Connection.Protocol)
+	mode := resolveMode(prof.Mode, resolveMode(reqMode, d.cfg.Connection.Mode))
+	ov := &featureOverride{
+		protocol:  prof.Protocol,
+		mode:      prof.Mode,
+		netshield: prof.Netshield,
+		portFwd:   prof.PortForwarding,
+		killSw:    prof.Killswitch,
+	}
+	return server, protocol, mode, ov, nil
+}
+
+// findProfile returns the profile named name (case-insensitive) from the
+// current config.
+func (d *Daemon) findProfile(name string) (config.ProfileConfig, bool) {
+	for _, p := range d.cfg.Profiles {
+		if strings.EqualFold(p.Name, name) {
+			return p, true
+		}
+	}
+	return config.ProfileConfig{}, false
+}
+
+// profileNames lists the configured profile names for an error message, or
+// "none" when there are no profiles.
+func (d *Daemon) profileNames() string {
+	if len(d.cfg.Profiles) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(d.cfg.Profiles))
+	for _, p := range d.cfg.Profiles {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// effectiveFeatures builds the per-connect CertificateFeatures and kill-switch
+// flag from the (already-reloaded) config, applying profile overrides, then
+// forcing the kill switch off in proxy mode (there is no host kill switch
+// there). With ov == nil and a non-proxy mode this is byte-identical to the
+// pre-M3 inline construction — the zero-regression guarantee.
+func (d *Daemon) effectiveFeatures(mode string, ov *featureOverride) (api.CertificateFeatures, bool) {
+	cf := api.CertificateFeatures{
+		NetShieldLevel: d.cfg.Features.NetShield,
+		SplitTCP:       d.cfg.Features.VPNAccelerator,
+		RandomNAT:      !d.cfg.Features.ModerateNAT,
+		PortForwarding: d.cfg.Features.PortForwarding,
+	}
+	killSwitch := d.cfg.Connection.KillSwitch
+	applyOverride(&cf, &killSwitch, ov)
+	if mode == "proxy" {
+		killSwitch = false
+	}
+	return cf, killSwitch
+}
+
+// applyOverride applies a profile's set override fields onto the cert features
+// and kill-switch flag. A nil override is a no-op (the non-profile path).
+func applyOverride(cf *api.CertificateFeatures, killSwitch *bool, ov *featureOverride) {
+	if ov == nil {
+		return
+	}
+	if ov.netshield != nil {
+		cf.NetShieldLevel = *ov.netshield
+	}
+	if ov.portFwd != nil {
+		cf.PortForwarding = *ov.portFwd
+	}
+	if ov.killSw != nil {
+		*killSwitch = *ov.killSw
+	}
+}
+
+// logProfileWarnings logs each skipped-with-warning profile (D12). No-op when
+// there are none.
+func logProfileWarnings(warnings []config.ProfileWarning) {
+	for _, w := range warnings {
+		if w.Key != "" {
+			log.Printf("Profile %q skipped (%s: key %q)", w.Profile, w.Reason, w.Key)
+		} else {
+			log.Printf("Profile %q skipped (%s)", w.Profile, w.Reason)
+		}
+	}
+}
+
+// doConnect establishes the connection in the background. ov carries a
+// profile's per-connect feature overrides; ov == nil is the non-profile path
+// and behaves exactly as before M3.
+func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov *featureOverride) error {
 	// Serialize concurrent connect requests so two overlapping connects
 	// can't race (F-11). cmdStatus uses d.mu.RLock, so we can't hold
 	// the data lock for the ~3-second connect — this dedicated mutex is
@@ -576,6 +798,10 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 		d.conn.Disconnect()
 		d.conn = nil
 	}
+	// New connection: clear carried-over live stats so rates/latency start
+	// fresh rather than reflecting the previous session.
+	d.rates.Reset()
+	d.latencyMS = 0
 	d.mu.Unlock()
 
 	// Reload config so we pick up any settings the TUI changed
@@ -604,12 +830,11 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 		return fmt.Errorf("generate keys: %w", err)
 	}
 
-	certFeatures := api.CertificateFeatures{
-		NetShieldLevel: d.cfg.Features.NetShield,
-		SplitTCP:       d.cfg.Features.VPNAccelerator,
-		RandomNAT:      !d.cfg.Features.ModerateNAT,
-		PortForwarding: d.cfg.Features.PortForwarding,
-	}
+	// Build the per-connect cert features and kill-switch flag from the
+	// reloaded config, applying any profile overrides. With ov == nil (no
+	// profile) and a non-proxy mode this is byte-identical to the pre-M3
+	// construction — the non-profile path is unchanged.
+	certFeatures, killSwitch := d.effectiveFeatures(mode, ov)
 
 	// Wait for the physical network's default route before firing the cert
 	// request. Right after a suspend/resume the WiFi link often reports
@@ -668,11 +893,8 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 		}),
 	})
 
-	// There is no host kill switch in proxy mode.
-	killSwitch := d.cfg.Connection.KillSwitch
-	if mode == "proxy" {
-		killSwitch = false
-	}
+	// killSwitch already reflects the proxy-mode rule (always off) and any
+	// profile override — see effectiveFeatures above.
 	if err := conn.Connect(ctx, server, kp, cert, certFeatures, killSwitch, protocol, d.cfg.DNS.CustomDNS, mode); err != nil {
 		return err
 	}
@@ -683,7 +905,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 	// something raced or crashed during setup and the user is not
 	// protected — tear the connection down and fail loudly rather than
 	// silently leave them unprotected.
-	if mode != "proxy" && d.cfg.Connection.KillSwitch {
+	if mode != "proxy" && killSwitch {
 		if err := vpn.VerifyKillSwitch(); err != nil {
 			log.Printf("Kill switch verification failed after connect: %v — tearing down", err)
 			conn.Disconnect()
@@ -703,8 +925,9 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 	d.cfg.AddHistory(server.Name)
 	d.cfg.Save()
 
-	// Start stats broadcast ticker
+	// Start stats broadcast + latency probe tickers
 	go d.broadcastStats()
+	go d.probeLatencyLoop(conn)
 
 	return nil
 }
@@ -992,14 +1215,102 @@ func (d *Daemon) broadcastStats() {
 				continue
 			}
 
+			// Feed the rate tracker and read back the averaged rates plus
+			// the latest latency probe, all under one lock.
+			d.mu.Lock()
+			d.rates.Add(stats.RxBytes, stats.TxBytes, time.Now())
+			rx, tx := d.rates.Rates()
+			lat := d.latencyMS
+			d.mu.Unlock()
+
 			d.broadcast(&ipc.Event{
 				Type: "stats-update",
 				Data: ipc.MarshalData(ipc.StatsUpdateData{
 					RxBytes:   stats.RxBytes,
 					TxBytes:   stats.TxBytes,
 					Handshake: stats.LastHandshake.Unix(),
+					RxRate:    rx,
+					TxRate:    tx,
+					LatencyMS: lat,
 				}),
 			})
 		}
+	}
+}
+
+// proxyProbeHost is the hostname resolved by the latency probe. It mirrors the
+// value used by the proxy-mode readiness check in internal/vpn (unexported
+// there); resolving a well-known Proton host exercises the tunnel DNS.
+const proxyProbeHost = "proton.me"
+
+const (
+	latencyProbeInterval = 10 * time.Second // §10
+	latencyProbeTimeout  = 3 * time.Second
+)
+
+// probeLatencyLoop measures the DNS-probe RTT every latencyProbeInterval and
+// stores it in d.latencyMS. In proxy mode the probe runs over the netstack
+// handle; in tunnel mode it uses the host resolver (which points at the tunnel
+// DNS while connected). It mirrors broadcastStats's guards: it stops when the
+// daemon context is done or the connection is gone/superseded, and skips (keeps
+// running) while not connected (e.g. during a reconnect).
+func (d *Daemon) probeLatencyLoop(conn *vpn.Connection) {
+	ticker := time.NewTicker(latencyProbeInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-ticker.C:
+			d.mu.RLock()
+			cur := d.conn
+			d.mu.RUnlock()
+			if cur == nil || cur != conn {
+				return // disconnected or superseded by a newer connection
+			}
+			if conn.State() != vpn.StateConnected {
+				continue
+			}
+
+			// Build the probe each tick so proxy mode picks up the current
+			// netstack handle (it changes across reconnects).
+			probe := latencyProbe(conn)
+			if probe == nil {
+				continue // proxy tunnel not ready yet
+			}
+
+			ctx, cancel := context.WithTimeout(d.ctx, latencyProbeTimeout)
+			ms, err := measureLatency(ctx, time.Now, probe)
+			cancel()
+			if err != nil {
+				continue // a failed probe leaves the last good value in place
+			}
+
+			d.mu.Lock()
+			if d.conn == conn {
+				d.latencyMS = ms
+			}
+			d.mu.Unlock()
+		}
+	}
+}
+
+// latencyProbe returns the DNS probe for conn, or nil when the proxy tunnel has
+// no netstack handle yet (so the caller skips this tick).
+func latencyProbe(conn *vpn.Connection) func(context.Context) error {
+	if conn.Mode() == "proxy" {
+		n := conn.LatencyNet()
+		if n == nil {
+			return nil
+		}
+		return func(ctx context.Context) error {
+			_, err := n.LookupContextHost(ctx, proxyProbeHost)
+			return err
+		}
+	}
+	return func(ctx context.Context) error {
+		_, err := net.DefaultResolver.LookupHost(ctx, proxyProbeHost)
+		return err
 	}
 }
