@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,7 +18,46 @@ type Config struct {
 	Server     ServerConfig     `toml:"server"`
 	DNS        DNSConfig        `toml:"dns"`
 	UI         UIConfig         `toml:"ui"`
+
+	// Profiles are parsed from [[profile]] blocks by loadProfiles, not by the
+	// main toml.Decode (that path is brittle, D12). Emitted on Save.
+	Profiles        []ProfileConfig  `toml:"-"`
+	ProfileWarnings []ProfileWarning `toml:"-"` // diagnostics; never written to disk
 }
+
+// ProfileConfig is one saved connection profile ([[profile]], §9.1).
+// Omitted inheriting fields keep their zero value (nil / "") and mean
+// "inherit the global setting at connect time".
+type ProfileConfig struct {
+	Name           string   `toml:"name"`
+	Target         string   `toml:"target"`             // "fastest" | "country:CC" | "city:CC/City" | "server:NAME"
+	Filters        []string `toml:"filters,omitempty"`  // any of "p2p","secure_core","tor","streaming"
+	Mode           string   `toml:"mode,omitempty"`     // "tunnel"|"proxy"; "" = [connection] mode
+	Protocol       string   `toml:"protocol,omitempty"` // "smart"|"wireguard"|"stealth"; "" = global
+	Netshield      *int     `toml:"netshield,omitempty"`
+	PortForwarding *bool    `toml:"port_forwarding,omitempty"`
+	Killswitch     *bool    `toml:"killswitch,omitempty"` // tunnel mode only; ignored in proxy mode
+}
+
+// ProfileWarning records a profile that was skipped (D12). Never persisted.
+type ProfileWarning struct {
+	Profile string // the [[profile]] name, or "#N" when the name is missing/unreadable
+	Key     string // the offending key, or "" when the whole profile is at fault
+	Reason  string // short human-readable reason
+}
+
+var allowedProfileKeys = map[string]bool{
+	"name": true, "target": true, "filters": true, "mode": true,
+	"protocol": true, "netshield": true, "port_forwarding": true, "killswitch": true,
+}
+
+var validProfileFilters = map[string]bool{"p2p": true, "secure_core": true, "tor": true, "streaming": true}
+
+var (
+	countryTargetRe = regexp.MustCompile(`^country:[A-Za-z]{2}$`)
+	cityTargetRe    = regexp.MustCompile(`^city:[A-Za-z]{2}/.+$`)
+	decodeErrKeyRe  = regexp.MustCompile(`last key "(?:profile\.)?([^"]+)"`)
+)
 
 type UIConfig struct {
 	// Language is "auto" to follow the system locale, or a language code
@@ -30,7 +71,9 @@ type ConnectionConfig struct {
 	DefaultPort int    `toml:"default_port"` // 51820
 	KillSwitch  bool   `toml:"killswitch"`
 	AutoConnect bool   `toml:"auto_connect"`
-	Reconnect   bool   `toml:"reconnect"`
+	// AutoConnectProfile names a [[profile]] to connect on daemon start.
+	AutoConnectProfile string `toml:"auto_connect_profile,omitempty"`
+	Reconnect          bool   `toml:"reconnect"`
 }
 
 // ProxyConfig configures the local SOCKS5/HTTP proxy listeners used in
@@ -147,7 +190,112 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
+	cfg.loadProfiles(string(data))
+
 	return cfg, nil
+}
+
+// loadProfiles leniently parses [[profile]] blocks. A malformed profile is
+// skipped and recorded in ProfileWarnings; it never fails Load (D12).
+func (c *Config) loadProfiles(data string) {
+	var shim struct {
+		Profile []toml.Primitive `toml:"profile"`
+	}
+	md, err := toml.Decode(data, &shim)
+	if err != nil {
+		return // profile array itself unparseable; main decode already succeeded on the rest
+	}
+	seen := make(map[string]bool)
+	for i, prim := range shim.Profile {
+		label := fmt.Sprintf("#%d", i+1)
+
+		// Enumerate present keys (case-insensitive) for name + unknown-key detection.
+		var raw map[string]any
+		if err := md.PrimitiveDecode(prim, &raw); err != nil {
+			c.warnProfile(label, "", "unreadable profile")
+			continue
+		}
+		lc := make(map[string]any, len(raw))
+		for k, v := range raw {
+			lc[strings.ToLower(k)] = v
+		}
+		if n, ok := lc["name"].(string); ok && n != "" {
+			label = n
+		}
+		unknown := ""
+		for k := range lc {
+			if !allowedProfileKeys[k] {
+				unknown = k
+				break
+			}
+		}
+		if unknown != "" {
+			c.warnProfile(label, unknown, "unknown key")
+			continue
+		}
+
+		// Typed decode: validates value types (e.g. netshield must be int).
+		var pc ProfileConfig
+		if err := md.PrimitiveDecode(prim, &pc); err != nil {
+			c.warnProfile(label, keyFromDecodeErr(err), "invalid value")
+			continue
+		}
+		if pc.Name == "" {
+			c.warnProfile(label, "name", "missing name")
+			continue
+		}
+		if seen[strings.ToLower(pc.Name)] {
+			c.warnProfile(pc.Name, "name", "duplicate name")
+			continue
+		}
+		if key, reason := validateProfile(&pc); key != "" || reason != "" {
+			c.warnProfile(pc.Name, key, reason)
+			continue
+		}
+		seen[strings.ToLower(pc.Name)] = true
+		c.Profiles = append(c.Profiles, pc)
+	}
+}
+
+func (c *Config) warnProfile(profile, key, reason string) {
+	c.ProfileWarnings = append(c.ProfileWarnings, ProfileWarning{Profile: profile, Key: key, Reason: reason})
+}
+
+// keyFromDecodeErr extracts the offending key from a BurntSushi decode error
+// ("... (last key \"profile.netshield\"): ..."); "" when not found.
+func keyFromDecodeErr(err error) string {
+	if m := decodeErrKeyRe.FindStringSubmatch(err.Error()); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// validateProfile returns the offending key and a reason, or "", "" when valid.
+func validateProfile(p *ProfileConfig) (key, reason string) {
+	t := strings.ToLower(p.Target)
+	switch {
+	case t == "fastest":
+	case countryTargetRe.MatchString(t):
+	case cityTargetRe.MatchString(t):
+	case strings.HasPrefix(t, "server:") && len(p.Target) > len("server:"):
+	default:
+		return "target", "invalid target"
+	}
+	for _, f := range p.Filters {
+		if !validProfileFilters[strings.ToLower(f)] {
+			return "filters", "unknown filter " + f
+		}
+	}
+	if m := strings.ToLower(p.Mode); m != "" && m != "tunnel" && m != "proxy" {
+		return "mode", "must be tunnel or proxy"
+	}
+	if pr := strings.ToLower(p.Protocol); pr != "" && pr != "smart" && pr != "wireguard" && pr != "stealth" {
+		return "protocol", "must be smart, wireguard or stealth"
+	}
+	if p.Netshield != nil && (*p.Netshield < 0 || *p.Netshield > 2) {
+		return "netshield", "must be 0, 1 or 2"
+	}
+	return "", ""
 }
 
 // Save writes the config to disk.
@@ -164,7 +312,13 @@ func (c *Config) Save() error {
 	defer f.Close()
 
 	encoder := toml.NewEncoder(f)
-	if err := encoder.Encode(c); err != nil {
+	// The embedded Config.Profiles is toml:"-"; the outer explicit Profiles
+	// field shadows it so [[profile]] blocks are emitted exactly once.
+	wrapper := struct {
+		*Config
+		Profiles []ProfileConfig `toml:"profile,omitempty"`
+	}{Config: c, Profiles: c.Profiles}
+	if err := encoder.Encode(wrapper); err != nil {
 		return err
 	}
 	FixFileOwnership(path)
