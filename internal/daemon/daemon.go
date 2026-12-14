@@ -138,7 +138,9 @@ func (d *Daemon) Run(socketPath string) error {
 	// internal/vpn/preboot.go and api.Client.SetPinnedAPIIPs.
 	if pinned := vpn.LoadPinnedAPIIPs(); len(pinned) > 0 {
 		d.client.SetPinnedAPIIPs(pinned)
-		log.Printf("Pinned %d Proton API IP(s) from %s", len(pinned), "/var/lib/pvpn/api-ips.txt")
+		// Report the real per-OS path (DataDir differs on macOS vs Linux);
+		// the literal Linux path here used to mislead macOS logs.
+		log.Printf("Pinned %d Proton API IP(s) from %s", len(pinned), filepath.Join(config.DataDir(), "api-ips.txt"))
 	}
 
 	// Clean up any stale VPN state from a previous daemon instance
