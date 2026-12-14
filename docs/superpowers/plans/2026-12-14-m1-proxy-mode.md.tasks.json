@@ -15,8 +15,8 @@
     {"id": 12, "subject": "Task 11: Hermetic proxy end-to-end test", "status": "completed", "blockedBy": [1, 4, 9]},
     {"id": 13, "subject": "Task 12: Session key from kern.uuid on macOS", "status": "completed"},
     {"id": 14, "subject": "Task 13: Real darwin default-route detection", "status": "completed"},
-    {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "pending"},
+    {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "completed"},
     {"id": 16, "subject": "Task 15: Documentation — README, architecture, usage; todo upkeep", "status": "pending", "blockedBy": [11, 12]}
   ],
-  "lastUpdated": "2026-12-14T08:30:00Z"
+  "lastUpdated": "2026-12-14T09:00:00Z"
 }

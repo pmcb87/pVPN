@@ -26,7 +26,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [x] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`; `Client.Connect(server, protocol, mode)`. *(Task 6, commit 11101c2)*
 - [x] CLI `pvpnctl connect --mode proxy|tunnel` + proxy status output (`socks5h://`, kill switch n/a). *(Task 7, commit bbda911)*
 - [x] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint, kill switch n/a); en/de/fr. *(Task 8, commit 32fd6ea)*
-- [ ] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` (routing table); session key from `kern.uuid` (§6.5); launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4). (darwin `ForceCleanup`/sysctl already no-op from M0.)
+- [x] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` via `x/net/route` *(Task 13, commit 500d0dd)*; session key from `kern.uuid` (§6.5) *(Task 12, commit 0c7762c)*; launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4) *(Task 14, commit 827a135 — live install is a real-device step, see below)*. (darwin `ForceCleanup`/sysctl already no-op from M0.)
 - [x] Hermetic proxy E2E test (§14): two netstack wireguard-go devices via `conn/bindtest`; fake server TCP/UDP echo + DNS responder; drive real SOCKS5 + HTTP clients; cover connected-check and tunnel-down failures. Found & fixed a real bug: `nsDialer.DialUDP` bound to `0.0.0.0` (gVisor "no route to host" on unconnected WriteTo) → now binds the tunnel address. *(Task 11, commits 4fb5976 + f00206f)*
 - [ ] Docs: update README (macOS/proxy status + quickstart); `docs/architecture.md`; `docs/usage.md` (proxy setup, `socks5h://`).
 
@@ -45,6 +45,7 @@ These require a real Proton account and root on macOS; staged but unverified by 
 - [ ] **G2** (start of M2): root launchd daemon reaches `10.2.0.1` + LAN with no Local Network prompt; scutil keys make the tunnel resolver default.
 - [ ] **G3** (start of M2): `pfctl -E`/`-X` tokens + `com.apple/250.pvpn` anchor behave as in §8.4; killing non-tunnel states drops a live TCP connection.
 - [ ] Manual checklist (§14): connect/disconnect both modes; DNS + IPv6 leak checks; kill switch (Wi-Fi off; `pvpnd` killed); sleep/wake; Wi-Fi network switch; Stealth + smart fallback; reboot with auto-connect + KS marker. (Free-account check optional.)
+- [ ] **macOS install dry-run** (Task 14, not runnable in the autonomous build): `sudo ./install.sh` on macOS loads the `com.pvpn.pvpnd` LaunchDaemon and `pvpnd` starts (check `/Library/Logs/pvpn/pvpnd.log`); the daemon creates `/var/run/pvpn/` and the CLI/TUI can reach the socket (socket-permission/Local-Network behaviour = part of G2); `sudo ./uninstall.sh` cleanly bootouts + removes. Needs a real release that publishes `*-darwin-*` assets + the plist at the tag, OR a `make install`-from-source macOS path (not yet added — see idea below).
 
 ## Known issues / tech debt
 - [ ] Pre-existing data race: daemon signal handler reads `d.netMon`/`d.sleepMon` while `Run()` assigns them (predates M0; not exercised by current tests). Candidate for a hardening pass — guard with a mutex or set before installing the handler.
