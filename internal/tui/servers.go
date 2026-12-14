@@ -64,6 +64,36 @@ type ServersModel struct {
 
 	loading bool
 	err     error
+
+	// flash is a transient confirmation (e.g. "saved profile X") shown in
+	// the sidebar until the next key press clears it.
+	flash string
+}
+
+// serverFilters captures the four server-list filter toggles so a
+// "save as profile" action can carry the same feature set into the new
+// profile's filter list.
+type serverFilters struct {
+	tor, streaming, secureCore, p2p bool
+}
+
+// list maps the active toggles to the profile filter names config validates
+// ("p2p","secure_core","tor","streaming"), in a deterministic order.
+func (f serverFilters) list() []string {
+	var out []string
+	if f.p2p {
+		out = append(out, "p2p")
+	}
+	if f.secureCore {
+		out = append(out, "secure_core")
+	}
+	if f.tor {
+		out = append(out, "tor")
+	}
+	if f.streaming {
+		out = append(out, "streaming")
+	}
+	return out
 }
 
 type gridEntry struct {
@@ -297,12 +327,22 @@ func (m ServersModel) Update(msg tea.Msg, cfg *config.Config) (ServersModel, tea
 }
 
 func (m ServersModel) updateGrid(msg tea.KeyMsg, cfg *config.Config) (ServersModel, tea.Cmd) {
+	m.flash = ""
 	switch msg.String() {
 	case "/":
 		m.searching = true
 		m.search.SetValue("")
 		m.search.Focus()
 		return m, textinput.Blink
+	case "S":
+		// Save the highlighted country card as a re-resolving country
+		// profile.
+		var sel *api.LogicalServer
+		if len(m.grid) > 0 && m.gridCursor < len(m.grid) {
+			s := m.grid[m.gridCursor].server
+			sel = &s
+		}
+		m.saveAsProfile(cfg, sel, true)
 	case "t":
 		m.filterTor = !m.filterTor
 		m.rebuildGrid()
@@ -365,6 +405,7 @@ func (m ServersModel) updateGrid(msg tea.KeyMsg, cfg *config.Config) (ServersMod
 }
 
 func (m ServersModel) updateServerList(msg tea.KeyMsg, cfg *config.Config) (ServersModel, tea.Cmd) {
+	m.flash = ""
 	switch msg.String() {
 	case "esc", "backspace":
 		m.mode = modeGrid
@@ -374,6 +415,14 @@ func (m ServersModel) updateServerList(msg tea.KeyMsg, cfg *config.Config) (Serv
 		m.search.SetValue("")
 		m.search.Focus()
 		return m, textinput.Blink
+	case "S":
+		// Save the highlighted server as a pinned server profile.
+		var sel *api.LogicalServer
+		if len(m.filtered) > 0 && m.serverIdx < len(m.filtered) {
+			s := m.filtered[m.serverIdx]
+			sel = &s
+		}
+		m.saveAsProfile(cfg, sel, false)
 	case "t":
 		m.filterTor = !m.filterTor
 		m.refilterList()
@@ -433,6 +482,80 @@ func (m *ServersModel) saveAndPersist(cfg *config.Config) {
 	m.SaveFilters(cfg)
 	if cfg != nil {
 		cfg.Save()
+	}
+}
+
+// currentFilters snapshots the active filter toggles for a new profile.
+func (m *ServersModel) currentFilters() serverFilters {
+	return serverFilters{
+		tor:        m.filterTor,
+		streaming:  m.filterStreaming,
+		secureCore: m.filterSecureCore,
+		p2p:        m.filterP2P,
+	}
+}
+
+// saveAsProfile turns the current selection (plus the active filters and the
+// global mode/protocol) into a new [[profile]] and persists it. It reloads
+// first so a concurrent edit by the daemon or another pvpn instance is not
+// clobbered, then appends with a unique name. The daemon re-reads profiles
+// from a fresh config when it connects (§9.2), so no live notify is needed.
+func (m *ServersModel) saveAsProfile(cfg *config.Config, sel *api.LogicalServer, byCountry bool) {
+	if cfg == nil {
+		return
+	}
+	cfg.Reload()
+	p := profileFromSelection(sel, byCountry, m.currentFilters(), cfg.Connection.Mode, cfg.Connection.Protocol)
+	p.Name = uniqueProfileName(cfg.Profiles, p.Name)
+	cfg.Profiles = append(cfg.Profiles, p)
+	if err := cfg.Save(); err == nil {
+		m.flash = i18n.T("servers.saved_profile", p.Name)
+	}
+}
+
+// profileFromSelection builds an unsaved profile pre-filled from the current
+// server-view selection. A country card (byCountry) yields a re-resolving
+// "country:CC" target named after the country; a specific server yields a
+// pinned "server:NAME" target named after the server; a nil selection falls
+// back to "fastest". The active filters and the current global mode/protocol
+// carry over.
+func profileFromSelection(selected *api.LogicalServer, byCountry bool, filters serverFilters, mode, protocol string) config.ProfileConfig {
+	p := config.ProfileConfig{
+		Filters:  filters.list(),
+		Mode:     mode,
+		Protocol: protocol,
+	}
+	switch {
+	case selected == nil:
+		p.Name, p.Target = "Fastest", "fastest"
+	case byCountry:
+		cc := selected.ExitCountry
+		p.Name, p.Target = cc, "country:"+cc
+	default:
+		p.Name, p.Target = selected.Name, "server:"+selected.Name
+	}
+	return p
+}
+
+// uniqueProfileName returns name, or name with a " (N)" suffix, so it does
+// not clash case-insensitively with an existing profile.
+func uniqueProfileName(existing []config.ProfileConfig, name string) string {
+	taken := func(n string) bool {
+		for _, p := range existing {
+			if strings.EqualFold(p.Name, n) {
+				return true
+			}
+		}
+		return false
+	}
+	if !taken(name) {
+		return name
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s (%d)", name, i)
+		if !taken(cand) {
+			return cand
+		}
 	}
 }
 
@@ -626,6 +749,7 @@ func (m ServersModel) viewSidebar() string {
 		navLines = append(navLines, navLine("esc", "servers.nav_back"))
 	}
 	navLines = append(navLines, navLine("/", "servers.nav_search"))
+	navLines = append(navLines, navLine("S", "servers.save_profile"))
 	navSection := lipgloss.JoinVertical(lipgloss.Left, navLines...)
 
 	parts := []string{connectBtn}
@@ -633,6 +757,9 @@ func (m ServersModel) viewSidebar() string {
 		parts = append(parts, lastLine)
 	}
 	parts = append(parts, "", searchBox, "", filterSection, "", navSection)
+	if m.flash != "" {
+		parts = append(parts, "", StyleSuccess.Render(m.flash))
+	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
