@@ -231,6 +231,12 @@ if [ "$PURGE" -eq 1 ]; then
         log "Removing /var/lib/pvpn"
         rm -rf /var/lib/pvpn
     fi
+    # The config dir is only removed on --purge too, so a plain uninstall
+    # keeps the user's settings for a reinstall.
+    if [ -d /etc/pvpn ]; then
+        log "Removing /etc/pvpn"
+        rm -rf /etc/pvpn
+    fi
     # And tear down any live kill switch table so the unprivileged drop
     # policy doesn't survive the uninstall.
     if command -v nft >/dev/null 2>&1; then

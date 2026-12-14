@@ -407,10 +407,9 @@ curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh 
 - **Linux:** stops and removes `pvpnd` and the pre-boot kill-switch unit, deletes
   the binaries and the systemd drop-in, and removes the `pvpn` group if it has no
   members. `--purge` also deletes `/var/lib/pvpn` (session, kill-switch state),
-  any legacy per-user `~/.config/pvpn` and `~/.local/share/pvpn`, and the live
-  `pvpn_killswitch` table. It does **not** remove `/etc/pvpn`; delete that by
-  hand (`sudo rm -rf /etc/pvpn`) for a full wipe. Installed from the AUR? Use
-  `sudo pacman -Rns pvpn-go` instead; from source, `sudo make uninstall`.
+  `/etc/pvpn` (config), any legacy per-user `~/.config/pvpn` and
+  `~/.local/share/pvpn`, and the live `pvpn_killswitch` table. Installed from
+  the AUR? Use `sudo pacman -Rns pvpn-go` instead; from source, `sudo make uninstall`.
 - **macOS:** boots out and removes `/Library/LaunchDaemons/com.pvpn.pvpnd.plist`
   and the three binaries. `--purge` also removes
   `/Library/Application Support/pvpn` (config and session), `/Library/Logs/pvpn`
