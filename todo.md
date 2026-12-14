@@ -7,7 +7,7 @@ Last updated: 2026-12-14.
 ## Status at a glance
 - **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
 - **M1 — proxy mode: ✅ implementation complete** (branch `feat/m1-proxy-mode`, not yet merged). All 16 plan tasks done + 4 macOS-completeness fixes (admin group, proxy default on macOS, `/etc/pvpn` purge, darwin release assets). Green on Linux + darwin (`-race`), lint clean, hermetic proxy E2E passing. Pending: final review → PR → merge. Real-device checks (G1/G2 + install dry-run) deferred to Patrick.
-- **M2 — native macOS full tunnel: ⬜ not started.**
+- **M2 — native macOS full tunnel: ✅ implementation complete (EXPERIMENTAL, unverified on hardware)** (branch `feat/m2-macos-full-tunnel`, off M1, not yet merged). All 13 implementation tasks done (Task 14 default-mode flip deferred by choice; Task 15 docs done). utun tunnel, PF_ROUTE routes + IPv6 reject, scutil DNS, pf kill switch, net-change/wake monitors, conflict guard, ForceCleanup, boot re-apply. Green on darwin (`-race`, both arches) + Linux container (`-race`); golangci-lint v2.12.2 clean on **both** Linux and darwin GOOS. Final whole-branch review: GO (tunnel-mode wires through; no Linux regression; no fail-open KS). **macOS still defaults to proxy** — `--mode tunnel` is opt-in. Pending: real-device G2/G3 verification (Patrick), then optional Task 14 default flip, then PR → merge.
 - **M3 — profiles + live stats: ⬜ not started.**
 - **M4 — port forwarding in proxy mode: ⬜ not started.**
 
@@ -32,7 +32,16 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 
 ## M2 — native macOS full tunnel (spec §8)
 utun tunnel, routes (§8.2), scutil DNS (§8.3), IPv6 blocking, pf kill switch (§8.4), network-change/wake (§8.5), Stealth on utun, another-VPN conflict detection (§8.6), cleanup.
-**Plan ready:** `docs/superpowers/plans/2026-12-14-m2-macos-full-tunnel.md` (15 tasks). Phase A (tasks 1–6) is host-unit-testable now in CI with no root/device (pf ruleset, scutil text, route-message builders, net-event/wake predicates, conflict detector, KS persistence); Phase B (7–13) is real-device/root-gated (G2/G3 manual checklist). Note: the plan builds on the *real* `internal/vpn/tunnel.go` interfaces, not the spec's idealized §6.2 shapes (no `KillSwitchConfig`; `Enable(serverIP, apiIPs)` + free-func `VerifyKillSwitch`). Two open questions for Patrick: (1) pf ruleset has no `pass on utunN` line — G3 must confirm no leak; (2) Task 14 (flip macOS default proxy→tunnel) is optional/skippable until the tunnel is field-tested.
+**Plan:** `docs/superpowers/plans/2026-12-14-m2-macos-full-tunnel.md`. **Implementation ✅ DONE** (tasks 1–13 + 15 docs; all `*_darwin.go` / additive, zero Linux behaviour change — the only shared edit is one `vpn.ReapplyKillSwitchIfPersisted()` call in daemon.go, a no-op on Linux). Phase A (1–6) host-unit-tested in CI (pf ruleset, scutil text, route builders, net-event/wake predicates, conflict detector, KS persistence); Phase B (7–13) real-device/root-gated (G2/G3). Built on the *real* `internal/vpn/tunnel.go` interfaces (`Enable(serverIP, apiIPs)` + free-func `VerifyKillSwitch`), not the spec's idealized §6.2 shapes. Final whole-branch review: **GO**.
+
+**Deferred / open for Patrick:**
+- [ ] **Task 14 — flip macOS default proxy→tunnel: intentionally NOT done.** Kept proxy as the macOS default until the tunnel passes G2/G3 on real hardware. One-line change in `internal/config/paths_darwin.go` when ready.
+- [ ] Real-device **G2** (routing/DNS/Local-Network) + **G3** (pf kill switch) + §14 general macOS checklist — see the plan's "Real-device verification" section. Needs root + a live Proton account.
+- [ ] Open question (1): pf ruleset has **no** `pass on utunN` line — G3 must confirm no leak.
+
+**Tech-debt noted by the final review (non-blocking, fail-closed; revisit post-field-test):**
+- [ ] Re-Enable KS swap is non-atomic (`Disable` then re-load leaves a sub-100ms empty-anchor window on reconnect). Faithful parity with the Linux nft path; could be tightened by dropping the pre-flush (`pfctl -f -` is itself an atomic ticket swap) — applies to Linux too.
+- [ ] pf enable-reference token leak across reconnects: each reconnect's `pfctl -E` bumps pf's ref count and the prior token is never released, so pf may stay globally enabled after a full disconnect until reboot. Direction is fail-closed; benign.
 
 ## M3 — profiles + live stats (spec §9, §10)
 Saved connection profiles (one-key connect; skip-invalid-with-warning; paid second pass); richer live stats (rate averaging, latency probe); `pvpnctl status --json`.

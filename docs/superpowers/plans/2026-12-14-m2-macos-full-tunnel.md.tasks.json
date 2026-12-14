@@ -34,7 +34,7 @@
     {
       "id": 7,
       "subject": "Task 7: pf kill switch impl (darwinKillSwitch + Verify + clearLeftover)",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1,
         6
@@ -43,7 +43,7 @@
     {
       "id": 8,
       "subject": "Task 8: scutil DNS backend + darwin DetectBackend",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ]
@@ -51,7 +51,7 @@
     {
       "id": 9,
       "subject": "Task 9: darwin router over PF_ROUTE",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         3
       ]
@@ -59,7 +59,7 @@
     {
       "id": 10,
       "subject": "Task 10: darwin utun tunnel",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         5
       ]
@@ -67,7 +67,7 @@
     {
       "id": 11,
       "subject": "Task 11: darwin network-change + wake monitors",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         4
       ]
@@ -75,7 +75,7 @@
     {
       "id": 12,
       "subject": "Task 12: darwin ForceCleanup / CleanupIfNoTunnel",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         3,
         8,
@@ -85,7 +85,7 @@
     {
       "id": 13,
       "subject": "Task 13: daemon-start kill-switch re-apply (macOS boot marker)",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         7,
         6
@@ -94,18 +94,19 @@
     {
       "id": 14,
       "subject": "Task 14 (flagged): make tunnel the default connection mode on macOS",
-      "status": "pending",
+      "status": "deferred",
       "blockedBy": [
         7,
         8,
         9,
         10
-      ]
+      ],
+      "note": "Intentionally not done: macOS default stays proxy until tunnel passes G2/G3 on real hardware."
     },
     {
       "id": 15,
       "subject": "Task 15: final integration verification + docs",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         7,
         8,
@@ -117,5 +118,5 @@
       ]
     }
   ],
-  "lastUpdated": "2026-12-14T18:29:01.050857+00:00"
+  "lastUpdated": "2026-12-14T19:17:26.141173+00:00"
 }
