@@ -24,6 +24,7 @@ type settingItem struct {
 
 var settingItems = []settingItem{
 	{label: "settings.protocol", key: "protocol", kind: "choice"},
+	{label: "settings.mode", key: "mode", kind: "choice", choices: []string{"settings.mode_tunnel", "settings.mode_proxy"}},
 	{label: "settings.killswitch", key: "killswitch", kind: "bool"},
 	{label: "settings.vpn_accelerator", key: "vpn_accelerator", kind: "bool"},
 	{label: "settings.moderate_nat", key: "moderate_nat", kind: "bool"},
@@ -38,6 +39,18 @@ var settingItems = []settingItem{
 }
 
 var protocolNames = []string{"Smart", "WireGuard", "Stealth"}
+
+// modeValues are the config values behind the mode setting's choices, in
+// the same order. An empty Connection.Mode means tunnel.
+var modeValues = []string{"tunnel", "proxy"}
+
+// modeIndex maps a configured mode to its position in modeValues.
+func modeIndex(mode string) int {
+	if mode == "proxy" {
+		return 1
+	}
+	return 0
+}
 
 // languageOptions lists what the language picker offers: following the
 // system first, then every bundled translation. It is built from the
@@ -310,6 +323,8 @@ func (m *SettingsModel) toggleSetting(cfg *config.Config) {
 		default:
 			cfg.Connection.Protocol = "smart"
 		}
+	case "mode":
+		cfg.Connection.Mode = modeValues[(modeIndex(cfg.Connection.Mode)+1)%len(modeValues)]
 	case "killswitch":
 		cfg.Connection.KillSwitch = !cfg.Connection.KillSwitch
 	case "vpn_accelerator":
@@ -356,6 +371,12 @@ func (m *SettingsModel) adjustSetting(cfg *config.Config, dir int) {
 			idx = len(protos) - 1
 		}
 		cfg.Connection.Protocol = protos[idx%len(protos)]
+	case "mode":
+		idx := modeIndex(cfg.Connection.Mode) + dir
+		if idx < 0 {
+			idx = len(modeValues) - 1
+		}
+		cfg.Connection.Mode = modeValues[idx%len(modeValues)]
 	case "dns":
 		// Toggle between Proton and Custom via left/right
 		if cfg != nil {
@@ -575,6 +596,8 @@ func getSettingValue(cfg *config.Config, item settingItem, editing bool, dnsInpu
 			idx = 2
 		}
 		return StyleValue.Render(protocolNames[idx])
+	case "mode":
+		return choiceValue(modeIndex(cfg.Connection.Mode), item.choices)
 	case "killswitch":
 		return boolValue(cfg.Connection.KillSwitch)
 	case "vpn_accelerator":
