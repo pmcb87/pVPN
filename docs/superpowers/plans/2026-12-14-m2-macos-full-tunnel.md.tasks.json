@@ -1,0 +1,21 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-14-m2-macos-full-tunnel.md",
+  "tasks": [
+    {"id": 1, "subject": "Task 1: pf kill-switch ruleset generator (buildPFRules)", "status": "pending"},
+    {"id": 2, "subject": "Task 2: scutil DNS command-text generators", "status": "pending"},
+    {"id": 3, "subject": "Task 3: PF_ROUTE message builders + default-gateway parser", "status": "pending"},
+    {"id": 4, "subject": "Task 4: darwin net-event predicate, dispatcher, wake-gap (pure)", "status": "pending"},
+    {"id": 5, "subject": "Task 5: conflicting-utun detector", "status": "pending"},
+    {"id": 6, "subject": "Task 6: darwin kill-switch persistence (marker + api-ips.txt)", "status": "pending"},
+    {"id": 7, "subject": "Task 7: pf kill switch impl (darwinKillSwitch + Verify + clearLeftover)", "status": "pending", "blockedBy": [1, 6]},
+    {"id": 8, "subject": "Task 8: scutil DNS backend + darwin DetectBackend", "status": "pending", "blockedBy": [2]},
+    {"id": 9, "subject": "Task 9: darwin router over PF_ROUTE", "status": "pending", "blockedBy": [3]},
+    {"id": 10, "subject": "Task 10: darwin utun tunnel", "status": "pending", "blockedBy": [5]},
+    {"id": 11, "subject": "Task 11: darwin network-change + wake monitors", "status": "pending", "blockedBy": [4]},
+    {"id": 12, "subject": "Task 12: darwin ForceCleanup / CleanupIfNoTunnel", "status": "pending", "blockedBy": [3, 8, 6]},
+    {"id": 13, "subject": "Task 13: daemon-start kill-switch re-apply (macOS boot marker)", "status": "pending", "blockedBy": [7, 6]},
+    {"id": 14, "subject": "Task 14 (flagged): make tunnel the default connection mode on macOS", "status": "pending", "blockedBy": [7, 8, 9, 10]},
+    {"id": 15, "subject": "Task 15: final integration verification + docs", "status": "pending", "blockedBy": [7, 8, 9, 10, 11, 12, 13]}
+  ],
+  "lastUpdated": "2026-12-14T00:00:00Z"
+}

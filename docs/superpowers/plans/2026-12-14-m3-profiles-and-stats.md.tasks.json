@@ -1,0 +1,17 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-14-m3-profiles-and-stats.md",
+  "tasks": [
+    {"id": 0, "subject": "Task 0: Config — [[profile]] schema, lenient decode/encode, auto_connect_profile", "status": "pending"},
+    {"id": 1, "subject": "Task 1: Profile resolver (internal/profile)", "status": "pending", "blockedBy": [0]},
+    {"id": 2, "subject": "Task 2: IPC — ConnectParams.Profile + live-stats fields", "status": "pending"},
+    {"id": 3, "subject": "Task 3: Proxy — active-connection counter", "status": "pending"},
+    {"id": 4, "subject": "Task 4: Stats math — rate averaging + latency timing core", "status": "pending"},
+    {"id": 5, "subject": "Task 5: Connection — exit IP, proxy-active count, latency net accessor", "status": "pending", "blockedBy": [3]},
+    {"id": 6, "subject": "Task 6: Daemon wiring — profile resolution, effective overrides, stats sources, auto-connect", "status": "pending", "blockedBy": [0, 1, 2, 4, 5]},
+    {"id": 7, "subject": "Task 7: CLI — profiles, connect --profile, status --json", "status": "pending", "blockedBy": [0, 2, 6]},
+    {"id": 8, "subject": "Task 8: TUI — Profiles tab (list/connect/edit/delete)", "status": "pending", "blockedBy": [0, 2]},
+    {"id": 9, "subject": "Task 9: TUI — save-as-profile + live stats on status tab", "status": "pending", "blockedBy": [0, 2, 8]},
+    {"id": 10, "subject": "Task 10: Docs, todo, and full-suite verification", "status": "pending", "blockedBy": [6, 7, 8, 9]}
+  ],
+  "lastUpdated": "2026-12-14T00:00:00Z"
+}
