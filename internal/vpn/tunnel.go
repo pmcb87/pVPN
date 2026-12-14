@@ -20,11 +20,13 @@ type TunnelConfig struct {
 	PrivateKey string
 	PublicKey  string
 	Address    string
-	Endpoint   string // "ip:port" for kernel/netstack WireGuard
-	ServerIP   string // entry IP (stealth)
-	Port       int    // stealth TCP port
-	SNI        string // stealth TLS SNI
-	Protocol   string // "wireguard" | "stealth"
+	Endpoint   string   // "ip:port" for kernel/netstack WireGuard
+	ServerIP   string   // entry IP (stealth)
+	Port       int      // stealth TCP port
+	SNI        string   // stealth TLS SNI
+	Protocol   string   // "wireguard" | "stealth"
+	MTU        int      // 0 = per-protocol default (1420 WireGuard, stealth.DefaultMTU for stealth)
+	DNS        []string // in-tunnel resolver(s); default ["10.2.0.1"]
 }
 
 // Tunnel is an OS-specific tunnel implementation.
