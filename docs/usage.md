@@ -5,11 +5,14 @@ For how it works internally, see [architecture.md](architecture.md).
 
 > **Read this first: what runs where.**
 > - **Linux:** a system-wide VPN (**tunnel mode**, the default) *and* **proxy mode**.
-> - **macOS:** **proxy mode only.** There is **no system-wide VPN on macOS yet**
->   (a native macOS tunnel is a planned later milestone). Only apps you point at
->   the local SOCKS5/HTTP proxy are protected; everything else on the Mac keeps
->   using your normal connection. macOS **defaults to `mode = "proxy"`**, so you
->   do not need to pass `--mode proxy` (see [Settings](#settings)).
+> - **macOS:** **proxy mode is the default** and the proven path. A native
+>   system-wide tunnel (`--mode tunnel`) is now available but **experimental**:
+>   newly added and not yet verified on real hardware (see
+>   [macOS tunnel mode](#macos-tunnel-mode-experimental)). In proxy mode only
+>   apps you point at the local SOCKS5/HTTP proxy are protected; everything else
+>   on the Mac keeps using your normal connection. macOS **defaults to
+>   `mode = "proxy"`**, so you do not need to pass `--mode proxy` (see
+>   [Settings](#settings)).
 
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
@@ -35,7 +38,7 @@ and build-from-source routes are in the [README](../README.md#install).
 Requirements: `systemd`, Linux 5.6+ for tunnel mode, `nft` if you use the kill
 switch.
 
-### macOS (proxy mode)
+### macOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/install.sh | sudo bash
@@ -111,7 +114,8 @@ history and process listings, so prefer the TUI on shared machines.
   default if omitted).
 - `--protocol`: `smart` (default via config), `wireguard` or `stealth`.
 - `--mode`: `tunnel` or `proxy`. If omitted, the daemon uses `[connection] mode`
-  from the config (default `tunnel` on Linux, `proxy` on macOS). Any other value
+  from the config (default `tunnel` on Linux, `proxy` on macOS; `tunnel` on
+  macOS is experimental). Any other value
   is rejected before contacting the daemon: `invalid --mode "x" (want tunnel or proxy)`.
 
 `connect` returns immediately with "Connection initiated"; the connection comes
@@ -129,8 +133,56 @@ pvpnctl status
 pvpnctl disconnect
 ```
 
-Tunnel mode is not available on macOS in this release; a tunnel-mode connect
-there fails with a `not supported on this platform` error.
+On macOS, tunnel mode is available but experimental; see
+[macOS tunnel mode (experimental)](#macos-tunnel-mode-experimental) below.
+
+### macOS tunnel mode (experimental)
+
+> **Experimental.** The macOS full tunnel is newly implemented and **has not yet
+> been verified on real hardware** (it needs root and a live Proton account;
+> that testing is pending). Proxy mode remains the default on macOS and is the
+> proven path. Use `--mode tunnel` only if you are prepared to troubleshoot, and
+> keep a way to recover (see below) if networking misbehaves.
+
+```bash
+pvpnctl connect fastest --mode tunnel     # explicit, per connect
+pvpnctl connect DE --mode tunnel --protocol stealth
+pvpnctl status
+pvpnctl disconnect
+```
+
+You can also pick **Connection mode: Tunnel** in the TUI Settings tab, or set
+`[connection] mode = "tunnel"` in the config. Without `--mode`, a fresh macOS
+config still connects in **proxy** mode; pass `--mode proxy` (or omit `--mode`
+with the default config) to stay on the proxy.
+
+Access: as with the rest of the daemon on macOS, your account must be an
+administrator (member of the `admin` group) to reach `pvpnd`. The daemon itself
+runs as root and does the privileged work (utun, routes, DNS, `pf`); the client
+needs no `sudo`.
+
+What it does:
+
+- Creates a `utunN` interface (`10.2.0.2` peered to `10.2.0.1`) running
+  WireGuard, Stealth (WireGuard-over-TLS) or the `smart` fallback between them.
+- Routes all IPv4 through the tunnel with split-default routes (`0.0.0.0/1` and
+  `128.0.0.0/1`), and blocks IPv6 with reject routes (`::/1` and `8000::/1`) so
+  it cannot leak.
+- Sets DNS through `scutil`; the tunnel resolver `10.2.0.1` becomes the default
+  resolver (or your custom DNS if set).
+- Loads a `pf` kill switch in anchor `com.apple/250.pvpn` (an allow-list followed
+  by `block drop out quick all`, with no exemption for established
+  connections). The kill switch setting is persisted and `pvpnd` re-applies it
+  when it starts.
+- Reconnects on network changes and after sleep/wake.
+- **Refuses to connect if another VPN already owns the default route**; turn the
+  other VPN off first.
+
+**Known limitation: boot-window kill-switch gap.** On macOS there is **no**
+kill-switch protection between boot and `pvpnd` starting under launchd. Linux
+does not have this gap: its systemd pre-boot unit loads the firewall rules before
+the network is up. On a Mac, traffic can leave unprotected for the short window
+before the daemon starts and re-applies the kill switch.
 
 ### Proxy mode (Linux and macOS)
 
@@ -277,8 +329,10 @@ applies to a live tunnel-mode connection).
 
 - **Connection mode** (`[connection] mode`): Tunnel or Proxy. This is the default
   used when you connect from the TUI or run `pvpnctl connect` without `--mode`,
-  and by auto-connect. The default is Tunnel on Linux and Proxy on macOS.
-- **Kill Switch** (`[connection] killswitch`, default on): tunnel mode only. In
+  and by auto-connect. The default is Tunnel on Linux and Proxy on macOS (Tunnel
+  on macOS is experimental).
+- **Kill Switch** (`[connection] killswitch`, default on): tunnel mode only
+  (nftables on Linux, `pf` on macOS; the macOS one is experimental). In
   proxy mode it is **n/a**: there is no host kill switch, and the toggle has no
   effect on a proxy connection.
 - **VPN Accelerator**, **Moderate NAT**, **NetShield**: requested through the
@@ -300,7 +354,7 @@ defaults below; the daemon and TUI rewrite the file when settings change.
 
 ```toml
 [connection]
-mode         = "tunnel"    # "tunnel" or "proxy"
+mode         = "tunnel"    # "tunnel" or "proxy" (macOS default: "proxy"; tunnel is experimental there)
 protocol     = "smart"     # "smart", "wireguard" or "stealth"
 default_port = 51820
 killswitch   = true        # tunnel mode only
@@ -365,17 +419,27 @@ than going direct. Run `pvpnctl status`: if it says `Reconnecting`, wait for it
 to finish. Persistent failures usually mean the server or protocol is blocked;
 try `--protocol stealth` or another server. Also confirm your app really uses
 `socks5h://127.0.0.1:1080` and not a different port. On macOS, recovery after
-sleep or a network change can take a few minutes because the OS wake/network
-event monitors are not implemented yet.
+sleep or a network change relies on the daemon's network-change and wake
+monitors; if a connection does not come back after a few minutes, check
+`/Library/Logs/pvpn/pvpnd.log` and reconnect with `pvpnctl connect`.
 
 **Traffic is not going through the VPN at all (macOS).** Proxy mode is per-app.
 Anything not configured to use `127.0.0.1:1080` / `:3128` uses your normal
-connection. There is no system-wide mode on macOS in this release.
+connection. For a system-wide tunnel on macOS use the experimental
+`pvpnctl connect --mode tunnel` (see
+[macOS tunnel mode](#macos-tunnel-mode-experimental)).
 
-**macOS: `pvpnctl connect --mode tunnel` fails with `not supported on this
-platform`.** Tunnel mode is not implemented on macOS yet. Omit `--mode` (the
-macOS default is proxy) or use `--mode proxy`; if you set `[connection] mode =
-"tunnel"` by hand, change it back to `"proxy"`.
+**macOS: `pvpnctl connect --mode tunnel` does not connect.** The tunnel is
+experimental and unverified on real hardware, so check `pvpnctl status` and
+`/Library/Logs/pvpn/pvpnd.log`. It refuses to start if another VPN already owns
+the default route (disconnect the other VPN first). To fall back to the proven
+path, use `--mode proxy` or set `[connection] mode = "proxy"`.
+
+**macOS: network is blocked after a tunnel-mode crash or stop.** The `pf` kill
+switch intentionally blocks all non-VPN traffic, and it is persisted so `pvpnd`
+re-applies it at startup (fail closed). A normal `pvpnctl disconnect` removes it.
+If you are locked out and need to clear it by hand, run
+`sudo pfctl -a com.apple/250.pvpn -F all`.
 
 **DNS lookups leak (visible to your ISP resolver).** The client resolved the name
 locally. Use `socks5h://` (or enable "Proxy DNS when using SOCKS v5" in Firefox),

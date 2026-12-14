@@ -7,12 +7,15 @@ layer, and the security model. For task-oriented instructions see
 [superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md](superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md);
 the original Linux design is in [PROJECT_SPEC.md](PROJECT_SPEC.md).
 
-> **Platform status (milestone M1).** Linux supports both **tunnel mode**
-> (system-wide VPN) and **proxy mode**. macOS supports **proxy mode only**.
-> There is no system-wide/native tunnel on macOS yet; it is a later milestone
-> (M2). On macOS only the apps you point at the local SOCKS5/HTTP proxy are
-> protected. Throughout this document, anything described as "tunnel mode" is
-> Linux-only today.
+> **Platform status (milestone M2).** Linux supports both **tunnel mode**
+> (system-wide VPN) and **proxy mode**. macOS supports **proxy mode** (the
+> default and the proven path) and, newly added in M2, a native **tunnel mode**
+> that is **experimental** and **not yet verified on real hardware** (it needs
+> root and a live Proton account; that testing is pending). It is opt-in via
+> `pvpnctl connect --mode tunnel` or the TUI mode setting. In macOS proxy mode
+> only the apps you point at the local SOCKS5/HTTP proxy are protected.
+> Unless a section says "macOS", "tunnel mode" below describes the Linux
+> implementation; the macOS one is covered in [section 5](#5-platform-layer).
 
 ## 1. The three processes
 
@@ -96,13 +99,13 @@ applied live to an existing tunnel-mode connection.
 
 ## 3. Tunnel mode vs proxy mode
 
-Mode is an attribute of a connection: `tunnel` (default on Linux) or `proxy`
-(default on macOS). It is
+Mode is an attribute of a connection: `tunnel` (default on Linux; experimental
+on macOS) or `proxy` (default on macOS). It is
 chosen per connect with `pvpnctl connect --mode`, falling back to
 `[connection] mode`, which the TUI Settings tab edits. Auto-connect also uses the
 configured mode.
 
-| | Tunnel mode (Linux only today) | Proxy mode (Linux and macOS) |
+| | Tunnel mode (Linux; macOS experimental) | Proxy mode (Linux and macOS) |
 |---|---|---|
 | WireGuard runs | In the kernel via netlink/`wgctrl` (WireGuard), or userspace on a TUN with a TLS bind (Stealth) | In userspace in `pvpnd`, on a gVisor netstack: no OS network interface |
 | What the app sees | Every app on the host is routed through `pvpn0` | Only apps configured to use `127.0.0.1:1080` / `:3128` |
@@ -128,6 +131,11 @@ rules and a routing table, rewrites DNS through the detected backend, writes the
 `pvpn_killswitch` nftables table (and the pre-boot unit state under
 `/var/lib/pvpn`), and sets a few IPv4 sysctls. All of it is torn down in
 reverse order on disconnect and cleaned up at daemon start/stop.
+
+**Tunnel mode (macOS, experimental)** creates a `utunN` interface, installs
+split-default and IPv6 reject routes, sets DNS through `scutil`, and loads a `pf`
+kill switch into a private anchor; see [section 5](#5-platform-layer). The same
+teardown-in-reverse and cleanup-at-start/stop discipline applies.
 
 **Proxy mode** opens two loopback TCP listeners and nothing else. When a proxy
 connection starts, `pvpnd` also **removes any active kill switch and the
@@ -258,10 +266,14 @@ OS-specific behaviour sits behind small interfaces and build-tagged files
 `internal/daemon` and `internal/api`. `vpn.Connection` keeps the orchestration
 and talks to `Tunnel`, `Router`, `KillSwitch`, `network.DNSBackend`, and the
 daemon's network/sleep monitors only through those seams. `internal/platform`
-defines `ErrUnsupported`, returned by darwin stubs for behaviour not implemented
-yet.
+defines `ErrUnsupported`, returned by platform stubs for behaviour that is not
+implemented. As of M2 the macOS platform layer has real implementations of
+`Tunnel`, `Router`, `KillSwitch`, the `scutil` DNS backend and the network/wake
+monitors (utun, `PF_ROUTE`, a `pf` anchor, `scutil`), replacing the M0/M1 stubs.
+They are used when the connection mode is `tunnel`; the proxy-mode path does not
+touch them and is unchanged.
 
-| Concern | Linux | macOS (M1) |
+| Concern | Linux | macOS (M2) |
 |---|---|---|
 | Config dir | `/etc/pvpn` | `/Library/Application Support/pvpn` |
 | Data dir (`session.enc`, `servers.json`, kill switch state) | `/var/lib/pvpn` | `/Library/Application Support/pvpn` |
@@ -270,13 +282,13 @@ yet.
 | Logs | journald | `/Library/Logs/pvpn/pvpnd.log` |
 | Session-key source | `/etc/machine-id` | `kern.uuid` sysctl (`unix.Sysctl`, no cgo) |
 | Default-route detection (gates connect and reconnect) | netlink | `PF_ROUTE` routing-table dump (`golang.org/x/net/route`): an up IPv4 default route with a gateway |
-| Tunnel (tunnel mode) | kernel WireGuard / Stealth on TUN | **Stub** (`ErrUnsupported`), M2 |
-| Router | fwmark policy routing | **Stub**, M2 |
-| Kill switch | nftables + systemd pre-boot unit | **Stub**, M2 |
-| DNS backend | NetworkManager / systemd-resolved / `/etc/resolv.conf` | Not used in proxy mode; `scutil` backend is M2 |
+| Tunnel (tunnel mode) | kernel WireGuard / Stealth on TUN | `utunN` device (`10.2.0.2` to `10.2.0.1`) running WireGuard, Stealth (TLS) or `smart`; **experimental** |
+| Router | fwmark policy routing | Split-default IPv4 routes (`0.0.0.0/1`, `128.0.0.0/1`) via the utun, plus IPv6 reject routes (`::/1`, `8000::/1`); refuses to connect if another VPN owns the default route; **experimental** |
+| Kill switch | nftables + systemd pre-boot unit | `pf` anchor `com.apple/250.pvpn` (allow-list, then `block drop out quick all`, no established exemption), persisted by a marker and re-applied by `pvpnd` at start; **no pre-boot protection**; **experimental** |
+| DNS backend | NetworkManager / systemd-resolved / `/etc/resolv.conf` | `scutil` (tunnel resolver `10.2.0.1` becomes the default resolver) in tunnel mode; not used in proxy mode |
 | sysctl hardening | `arp_ignore`, `arp_announce`, `rp_filter` | no-op |
-| `ForceCleanup` at daemon start/stop | removes leftover interface, rules, DNS, nft table | no-op (nothing to clean in proxy mode) |
-| Network-change and wake events | netlink + logind | **No-op monitors** (M2); reconnects rely on the connection's own monitor |
+| `ForceCleanup` at daemon start/stop | removes leftover interface, rules, DNS, nft table | removes leftover routes and `scutil` keys; flushes the `pf` anchor only when the kill-switch marker is absent (fail closed); nothing to clean in proxy mode |
+| Network-change and wake events | netlink + logind | `PF_ROUTE` socket monitor (network change) and a clock-jump monitor (wake); reconnects also rely on the connection's own monitor |
 | Proxy mode | yes | yes |
 
 ### macOS specifics
@@ -290,18 +302,23 @@ yet.
 - Default-route detection is a read of the kernel routing table; no traffic is
   sent. The daemon waits (up to 90 s) for a default route before requesting a
   certificate, which handles the window right after wake.
-- Because the tunnel, router and kill switch are stubs, a **tunnel-mode connect
-  on macOS fails** with a `not supported on this platform` error. The config
-  default on macOS is therefore `mode = "proxy"`, so a fresh install works
-  without any flag; the socket and data directories use the built-in `admin`
-  group instead of `pvpn`.
-- Network-change and wake monitors are no-ops until M2, so nothing nudges the
-  connection the moment the network changes or the Mac wakes. A macOS proxy
-  session recovers through the connection's own health monitor, which checks
-  the WireGuard handshake every 10 s and reconnects once it has been stale
-  (older than 3 minutes) for three consecutive checks, so recovery after sleep
-  or a Wi-Fi switch can take a few minutes. Proxied requests fail in the
-  meantime.
+- The macOS tunnel is **experimental**: it is newly implemented and has not been
+  verified on real hardware yet. The config default on macOS therefore stays
+  `mode = "proxy"`, so a fresh install uses the proven path without any flag;
+  tunnel mode is opt-in. The socket and data directories use the built-in
+  `admin` group instead of `pvpn`.
+- Tunnel mode refuses to connect if another VPN already owns the default route
+  (conflict guard).
+- The kill switch has **no pre-boot protection on macOS**. Linux loads its
+  rules from a systemd unit before the network is up; macOS has no early-boot
+  hook, so between boot and `pvpnd` starting under launchd nothing is enforced.
+  Once running, `pvpnd` re-applies the persisted kill switch at startup, using
+  the pinned Proton API IPs. This boot-window gap is a known limitation.
+- Network-change (`PF_ROUTE`) and wake (clock-jump) monitors nudge the
+  connection when the network changes or the Mac wakes. As a backstop, the
+  connection's own health monitor checks the WireGuard handshake every 10 s and
+  reconnects once it has been stale (older than 3 minutes) for three
+  consecutive checks. Proxied requests fail in the meantime in proxy mode.
 
 ## 6. Security model
 
@@ -329,6 +346,25 @@ yet.
   for the duration of the connection and reverted from saved values on teardown.
 - **IPC.** The socket and shared files are `root:pvpn` `0660`; only members of
   the `pvpn` group (macOS: `admin`) can drive the daemon.
+
+### Tunnel mode (macOS, experimental)
+
+Same intent as the Linux model, with macOS mechanisms, and **not yet verified on
+real hardware**:
+
+- **Kill switch (`pf`).** Rules live in anchor `com.apple/250.pvpn` (Apple's stock
+  `pf.conf` already evaluates `com.apple/*`, so no system file is edited): an
+  allow-list for loopback, the Proton server, pinned API IPs, RFC 1918 LAN and
+  DHCP, then `block drop out quick all`. There is deliberately no
+  established/keep-state exemption, and existing states are killed when it is
+  enabled. A persisted marker lets `pvpnd` re-apply it at startup.
+- **Known gap.** There is no macOS equivalent of the Linux pre-boot unit, so the
+  kill switch is **not** enforced between boot and `pvpnd` starting.
+- **Routing and IPv6.** Split-default routes cover all IPv4; `::/1` and `8000::/1`
+  reject routes stop IPv6 from leaking around the IPv4-only tunnel.
+- **DNS.** `scutil` keys make the tunnel resolver the default resolver and are
+  removed on disconnect and by `ForceCleanup`.
+- **Other VPNs.** Connect is refused if another VPN already owns the default route.
 
 ### Proxy mode (both OSes)
 
