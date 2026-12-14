@@ -4,7 +4,7 @@
     {"id": 1, "subject": "Task 1: Netstack proxy tunnel", "status": "completed"},
     {"id": 2, "subject": "Task 2: Proxy Dialer interface + SOCKS5 server", "status": "completed"},
     {"id": 3, "subject": "Task 3: HTTP proxy server", "status": "completed", "blockedBy": [2]},
-    {"id": 4, "subject": "Task 4: Proxy Server (listeners + lifecycle)", "status": "pending", "blockedBy": [2, 3]},
+    {"id": 4, "subject": "Task 4: Proxy Server (listeners + lifecycle)", "status": "completed", "blockedBy": [2, 3]},
     {"id": 5, "subject": "Task 5: Config — connection mode + [proxy] section", "status": "pending"},
     {"id": 6, "subject": "Task 6: IPC — mode + proxy status fields", "status": "pending"},
     {"id": 7, "subject": "Task 7: CLI --mode", "status": "pending", "blockedBy": [6]},
@@ -18,5 +18,5 @@
     {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "pending"},
     {"id": 16, "subject": "Task 15: Documentation — README, architecture, usage; todo upkeep", "status": "pending", "blockedBy": [11, 12]}
   ],
-  "lastUpdated": "2026-12-14T03:00:00Z"
+  "lastUpdated": "2026-12-14T03:30:00Z"
 }

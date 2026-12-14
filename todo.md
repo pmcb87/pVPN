@@ -21,7 +21,8 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [ ] Connection `mode` = tunnel | proxy; proxy branch in `doConnect` (no Router/DNS/sysctl/KillSwitch; clear leftover KS + preboot on proxy start).
 - [ ] "Connected" check for proxy (§7.5): non-zero `last_handshake_time_sec` + a DNS probe through the tunnel; smart fallback WG→Stealth in the same 5s window.
 - [ ] Failure behaviour (§7.6): tunnel down → SOCKS5 `0x01`, HTTP `502`; never fall back to direct; listeners stay bound while reconnecting.
-- [ ] Config: `[connection] mode`, `[proxy] socks5_listen` / `http_listen`; loopback-only validation (D12); "address in use" message (§12).
+- [x] Loopback-only listener server (D12 validation + §12 "address in use" message) — `internal/proxy/server.go`. *(Task 4, commit 9132931)*
+- [ ] Config: `[connection] mode`, `[proxy] socks5_listen` / `http_listen` (the loopback/in-use validation itself lives in the proxy server, done above).
 - [ ] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`.
 - [ ] CLI `pvpnctl connect --mode proxy|tunnel`.
 - [ ] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint).
