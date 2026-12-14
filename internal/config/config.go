@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -10,6 +11,7 @@ import (
 // Config represents the application configuration.
 type Config struct {
 	Connection ConnectionConfig `toml:"connection"`
+	Proxy      ProxyConfig      `toml:"proxy"`
 	Features   FeaturesConfig   `toml:"features"`
 	Server     ServerConfig     `toml:"server"`
 	DNS        DNSConfig        `toml:"dns"`
@@ -23,11 +25,28 @@ type UIConfig struct {
 }
 
 type ConnectionConfig struct {
+	Mode        string `toml:"mode"`         // "tunnel" (default) or "proxy"
 	Protocol    string `toml:"protocol"`     // "wireguard" | "stealth"
 	DefaultPort int    `toml:"default_port"` // 51820
 	KillSwitch  bool   `toml:"killswitch"`
 	AutoConnect bool   `toml:"auto_connect"`
 	Reconnect   bool   `toml:"reconnect"`
+}
+
+// ProxyConfig configures the local SOCKS5/HTTP proxy listeners used in
+// proxy mode. Addresses must be loopback (enforced by the proxy server).
+type ProxyConfig struct {
+	Socks5Listen string `toml:"socks5_listen"` // e.g. "127.0.0.1:1080"
+	HTTPListen   string `toml:"http_listen"`   // e.g. "127.0.0.1:3128"; "" disables HTTP
+}
+
+// Validate checks config-level proxy invariants. Loopback and
+// address-in-use are enforced later by the proxy server.
+func (c ProxyConfig) Validate() error {
+	if c.Socks5Listen == "" {
+		return errors.New("proxy.socks5_listen is required in proxy mode")
+	}
+	return nil
 }
 
 type FeaturesConfig struct {
@@ -75,11 +94,16 @@ type DNSConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Connection: ConnectionConfig{
+			Mode:        "tunnel",
 			Protocol:    "smart",
 			DefaultPort: 51820,
 			KillSwitch:  true,
 			AutoConnect: false,
 			Reconnect:   true,
+		},
+		Proxy: ProxyConfig{
+			Socks5Listen: "127.0.0.1:1080",
+			HTTPListen:   "127.0.0.1:3128",
 		},
 		Features: FeaturesConfig{
 			NetShield:      0,
