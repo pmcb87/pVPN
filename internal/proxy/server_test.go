@@ -190,3 +190,43 @@ func TestServerCloseReleasesPortsAndIsIdempotent(t *testing.T) {
 		_ = ln.Close()
 	}
 }
+
+// waitActive polls ActiveConns until it equals want or the timeout elapses.
+func waitActive(t *testing.T, s *Server, want int) {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for s.ActiveConns() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("ActiveConns = %d, want %d", s.ActiveConns(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestServerActiveConns(t *testing.T) {
+	s, err := New(Config{SOCKS5Listen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0"}, provide(newFakeDialer()), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	socksAddr, httpAddr := s.Addrs()
+
+	if got := s.ActiveConns(); got != 0 {
+		t.Fatalf("ActiveConns before any connection = %d, want 0", got)
+	}
+
+	// Idle clients keep their handlers blocked on the first read, so each
+	// accepted connection stays in flight until the client closes it.
+	const perListener = 3
+	var clients []net.Conn
+	for i := 0; i < perListener; i++ {
+		clients = append(clients, dialServer(t, socksAddr), dialServer(t, httpAddr))
+	}
+	waitActive(t, s, 2*perListener)
+
+	// Closing the clients ends the handlers; the count must return to zero.
+	for _, c := range clients {
+		_ = c.Close()
+	}
+	waitActive(t, s, 0)
+}
