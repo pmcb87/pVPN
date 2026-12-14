@@ -23,6 +23,7 @@ const (
 	ViewServers
 	ViewStatus
 	ViewSettings
+	ViewProfiles
 )
 
 // Package-level program reference for sending messages from background goroutines.
@@ -42,6 +43,7 @@ type App struct {
 	servers  ServersModel
 	status   StatusModel
 	settings SettingsModel
+	profiles ProfilesModel
 
 	// Daemon mode (Phase 3)
 	daemonClient *ipc.Client
@@ -105,6 +107,8 @@ func (a App) inputFocused() bool {
 		return a.settings.InputFocused()
 	case ViewServers:
 		return a.servers.InputFocused()
+	case ViewProfiles:
+		return a.profiles.InputFocused()
 	}
 	return false
 }
@@ -214,6 +218,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.servers.SetSize(msg.Width, a.contentHeight())
 		a.status.SetSize(msg.Width, a.contentHeight())
 		a.settings.SetSize(msg.Width, a.contentHeight())
+		a.profiles.SetSize(msg.Width, a.contentHeight())
 		return a, nil
 
 	case tea.KeyMsg:
@@ -266,6 +271,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// needs. Without this the account row reads "not logged
 				// in" for the whole session even when signed in (issue #1).
 				a.settings.SetAccountInfo(a.accountInfo())
+				return a, nil
+			case "4":
+				a.view = ViewProfiles
+				a.profiles = NewProfilesModel(a.cfg)
+				a.profiles.SetServerList(a.serverList, a.profileTier())
+				a.profiles.SetSize(a.width, a.contentHeight())
 				return a, nil
 			}
 		}
@@ -448,9 +459,22 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ViewSettings:
 		a.settings, cmd = a.settings.Update(msg, a.cfg, a.daemonClient)
 		cmds = append(cmds, cmd)
+	case ViewProfiles:
+		a.profiles, cmd = a.profiles.Update(msg, a.daemonClient)
+		cmds = append(cmds, cmd)
 	}
 
 	return a, tea.Batch(cmds...)
+}
+
+// profileTier reports the user's max server tier for the profile resolver's
+// needs-paid check. In daemon mode vpnInfo is seeded with MaxTier; standalone
+// it carries the real plan tier.
+func (a App) profileTier() int {
+	if a.vpnInfo != nil {
+		return a.vpnInfo.VPN.MaxTier
+	}
+	return 0
 }
 
 func (a App) View() string {
@@ -480,6 +504,8 @@ func (a App) View() string {
 		content = a.status.View()
 	case ViewSettings:
 		content = a.settings.ViewWithConfig(a.cfg)
+	case ViewProfiles:
+		content = a.profiles.View()
 	}
 
 	if a.authenticated && a.view != ViewLogin && a.view != ViewLoading {
@@ -513,6 +539,7 @@ func RenderNav(width int, active View, extra string) string {
 		{"1", i18n.T("nav.status"), ViewStatus},
 		{"2", i18n.T("nav.servers"), ViewServers},
 		{"3", i18n.T("nav.settings"), ViewSettings},
+		{"4", i18n.T("nav.profiles"), ViewProfiles},
 	}
 
 	activeTab := lipgloss.NewStyle().

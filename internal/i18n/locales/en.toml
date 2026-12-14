@@ -10,6 +10,7 @@ name = "English"
 "nav.status" = "Status"
 "nav.servers" = "Servers"
 "nav.settings" = "Settings"
+"nav.profiles" = "Profiles"
 "app.connecting" = "Connecting..."
 
 # Login
@@ -120,6 +121,22 @@ name = "English"
 "settings.saved" = "Settings saved!"
 "settings.help" = "[↑/↓] Navigate — [Enter] Toggle — [←/→] Adjust — [s] Save"
 "settings.help_dns" = "DNS IPs, comma or space separated, empty = Proton — [Enter] Confirm — [Esc] Cancel — then [s] Save"
+
+# Profiles tab (config-editing UI, so it uses the settings. prefix)
+"settings.profiles_title" = "Profiles"
+"settings.profile_name" = "Name"
+"settings.profile_target" = "Target"
+"settings.profile_filters" = "Filters"
+"settings.profile_mode" = "Mode"
+"settings.profile_protocol" = "Protocol"
+"settings.profile_netshield" = "NetShield"
+"settings.profile_pf" = "Port Forwarding"
+"settings.profile_ks" = "Kill Switch"
+"settings.profile_inherit" = "inherit"
+"settings.profile_needs_paid" = "needs paid plan"
+"settings.profiles_warning" = "Skipped %s (%s): %s"
+"settings.profiles_help" = "[↑/↓] Move — [Enter] Connect — [e] Edit — [n] New — [d] Delete"
+"settings.profiles_empty" = "No profiles yet. Press [n] to add one."
 
 [countries]
 AD = "Andorra"

@@ -8,6 +8,7 @@ name = "Deutsch"
 "nav.status" = "Status"
 "nav.servers" = "Server"
 "nav.settings" = "Einstellungen"
+"nav.profiles" = "Profile"
 "app.connecting" = "Verbinde..."
 
 # Anmeldung
@@ -117,6 +118,22 @@ name = "Deutsch"
 "settings.saved" = "Einstellungen gespeichert!"
 "settings.help" = "[↑/↓] Wählen — [Enter] Umschalten — [←/→] Ändern — [s] Speichern"
 "settings.help_dns" = "DNS-IPs, mit Komma oder Leerzeichen getrennt, leer = Proton — [Enter] Übernehmen — [Esc] Abbrechen — danach [s] Speichern"
+
+# Profile-Tab
+"settings.profiles_title" = "Profile"
+"settings.profile_name" = "Name"
+"settings.profile_target" = "Ziel"
+"settings.profile_filters" = "Filter"
+"settings.profile_mode" = "Modus"
+"settings.profile_protocol" = "Protokoll"
+"settings.profile_netshield" = "NetShield"
+"settings.profile_pf" = "Portweiterleitung"
+"settings.profile_ks" = "Kill Switch"
+"settings.profile_inherit" = "erben"
+"settings.profile_needs_paid" = "kostenpflichtig"
+"settings.profiles_warning" = "Übersprungen %s (%s): %s"
+"settings.profiles_help" = "[↑/↓] — [Enter] Verbinden — [e] Bearb. — [n] Neu — [d] Löschen"
+"settings.profiles_empty" = "Noch keine Profile. [n] zum Hinzufügen."
 
 [countries]
 AD = "Andorra"
