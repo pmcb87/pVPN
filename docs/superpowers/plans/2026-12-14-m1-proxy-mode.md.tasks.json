@@ -6,7 +6,7 @@
     {"id": 3, "subject": "Task 3: HTTP proxy server", "status": "completed", "blockedBy": [2]},
     {"id": 4, "subject": "Task 4: Proxy Server (listeners + lifecycle)", "status": "completed", "blockedBy": [2, 3]},
     {"id": 5, "subject": "Task 5: Config — connection mode + [proxy] section", "status": "completed"},
-    {"id": 6, "subject": "Task 6: IPC — mode + proxy status fields", "status": "pending"},
+    {"id": 6, "subject": "Task 6: IPC — mode + proxy status fields", "status": "completed"},
     {"id": 7, "subject": "Task 7: CLI --mode", "status": "pending", "blockedBy": [6]},
     {"id": 8, "subject": "Task 8: TUI — mode setting + proxy status", "status": "pending", "blockedBy": [6]},
     {"id": 9, "subject": "Task 9a: Connection — mode attribute + proxy connect path + connected-check", "status": "pending", "blockedBy": [1, 4]},
@@ -18,5 +18,5 @@
     {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "pending"},
     {"id": 16, "subject": "Task 15: Documentation — README, architecture, usage; todo upkeep", "status": "pending", "blockedBy": [11, 12]}
   ],
-  "lastUpdated": "2026-12-14T04:00:00Z"
+  "lastUpdated": "2026-12-14T04:30:00Z"
 }

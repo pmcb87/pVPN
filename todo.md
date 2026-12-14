@@ -23,7 +23,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [ ] Failure behaviour (§7.6): tunnel down → SOCKS5 `0x01`, HTTP `502`; never fall back to direct; listeners stay bound while reconnecting.
 - [x] Loopback-only listener server (D12 validation + §12 "address in use" message) — `internal/proxy/server.go`. *(Task 4, commit 9132931)*
 - [x] Config: `[connection] mode` (default tunnel), `[proxy] socks5_listen` / `http_listen` + defaults. *(Task 5, commit 7b71ab7)*
-- [ ] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`.
+- [x] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`; `Client.Connect(server, protocol, mode)`. *(Task 6, commit 11101c2)*
 - [ ] CLI `pvpnctl connect --mode proxy|tunnel`.
 - [ ] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint).
 - [ ] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` (routing table); session key from `kern.uuid` (§6.5); launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4). (darwin `ForceCleanup`/sysctl already no-op from M0.)
