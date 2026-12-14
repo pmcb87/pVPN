@@ -88,18 +88,18 @@ type darwinKillSwitch struct {
 // daemon may need to reach while the tunnel is down (reconnect / cert
 // refresh); they are rendered as explicit pass rules by buildPFRules.
 //
-// The ruleset is always rendered with tunnelIf == "" on macOS. There is
-// deliberately no tunnel-interface pass rule, and this is safe: the only
-// traffic that ever egresses the physical NIC for the tunnel is the encrypted
-// WireGuard/Stealth flow to the Proton server IP, which is already permitted
-// by the server-IP pass. In-tunnel application traffic is encapsulated inside
-// that flow and never appears to pf as a separate egress on the utun, so no
-// `pass out quick on <utun>` rule is required. (If a leak is ever observed in
-// the G3 manual check, resolve the utun name via Tunnel.InterfaceName() and
-// set ks.tunnelIf before the second Enable; buildPFRules already renders the
-// pass when tunnelIf is non-empty.) This keeps the two-phase Enable calls —
-// once at connect step 0 before the utun exists, once after the tunnel is up
-// via RefreshAPIIPs — both valid without any shared interface-plumbing change.
+// At connect step 0 the utun does not exist yet, so Enable renders with
+// ks.tunnelIf == "" and the tunnel-interface pass is omitted (pf's `on <if>`
+// cannot name an absent interface). That is only the FIRST phase: once the
+// tunnel is up, doConnect calls SetTunnelInterface(name), which re-renders the
+// anchor WITH `pass out quick on <utun>`. That pass is REQUIRED, not optional:
+// with a userspace WireGuard, application packets are routed to the utun device
+// (where wireguard-go reads them), so pf's outbound hook fires on the utun
+// first — without the pass, `block drop out quick all` drops every in-tunnel
+// packet (DNS to 10.2.0.1 included) before it can be encrypted, and the tunnel
+// carries nothing. (The Linux kill switch gets this for free: its nftables
+// ruleset string-matches the fixed interface name `oifname "pvpn0"`, which
+// matches even before the interface exists.)
 func (ks *darwinKillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
 	// Idempotent swap, like the Linux kill switch: tear down any prior anchor
 	// ruleset and release any held token first.
@@ -204,6 +204,48 @@ func (ks *darwinKillSwitch) RefreshAPIIPs(ips []net.IP) error {
 		log.Printf("kill switch: rewrite preboot state on refresh: %v", err)
 	}
 	return nil
+}
+
+// SetTunnelInterface records the tunnel's utun name and, if the kill switch is
+// active, re-renders the anchor so outbound traffic ON the tunnel interface is
+// permitted. doConnect calls this once the utun exists (after Tunnel.Up),
+// because the step-0 Enable necessarily rendered without the pass (the utun did
+// not exist, and pf's `on <if>` cannot name an absent interface).
+//
+// The pass is REQUIRED: with a userspace WireGuard the application's packets are
+// routed to the utun device, so pf's outbound hook fires on the utun first —
+// without `pass out quick on <utun>`, `block drop out quick all` drops every
+// in-tunnel packet (DNS to 10.2.0.1 included) before wireguard-go can read and
+// encrypt it, so the tunnel carries nothing. Only the anchor ruleset is
+// reloaded; the pf enable-reference token is preserved (pf is not toggled).
+func (ks *darwinKillSwitch) SetTunnelInterface(name string) error {
+	ks.tunnelIf = name
+	if !ks.enabled {
+		return nil
+	}
+	ruleset := buildPFRules(ks.lastServerIP, ks.lastAPIIPs, name)
+	reload := exec.Command("pfctl", "-a", pfAnchor, "-f", "-")
+	reload.Stdin = strings.NewReader(ruleset)
+	if out, err := reload.CombinedOutput(); err != nil {
+		return fmt.Errorf("pfctl reload anchor %s (tunnel pass): %w: %s", pfAnchor, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ShutdownKillSwitch unconditionally removes the pf kill-switch anchor rules and
+// clears the persisted marker. It is called on clean daemon shutdown (Daemon.Stop)
+// so that no kill switch survives a daemon that is going away — nothing would be
+// left to manage or clear it. This matters for the reapply-at-start switch
+// (ReapplyKillSwitchIfPersisted), which is not owned by any Connection and so is
+// not reachable through teardown's ks.Disable(). Flushing the anchor removes
+// `block drop out quick all`, which restores egress even if pf stays globally
+// enabled for another reference holder, so no `pfctl -d` (which would disable pf
+// for everyone) is needed.
+func ShutdownKillSwitch() {
+	exec.Command("pfctl", "-a", pfAnchor, "-F", "all").Run()
+	if err := ClearPrebootKillSwitch(); err != nil {
+		log.Printf("kill switch: clear preboot state on shutdown: %v", err)
+	}
 }
 
 // pfEnableWithToken runs `pfctl -E` and returns the enable-reference token it

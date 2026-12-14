@@ -216,6 +216,12 @@ func (d *Daemon) Stop() {
 		conn.Disconnect()
 	}
 	vpn.ForceCleanup()
+	// Clean daemon shutdown must leave no kill switch behind: nothing would be
+	// left to manage or clear it. conn.Disconnect() above already tears down a
+	// Connection-owned switch, but a switch re-applied at start
+	// (ReapplyKillSwitchIfPersisted) is not owned by any Connection, so clear
+	// the pf anchor unconditionally here. No-op on Linux.
+	vpn.ShutdownKillSwitch()
 }
 
 func (d *Daemon) signalSessionReady() {

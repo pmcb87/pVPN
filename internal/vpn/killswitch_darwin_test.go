@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+// darwinKillSwitch must keep satisfying the interface doConnect type-asserts to
+// install the tunnel-interface pass once the utun is up. If this method is ever
+// renamed or its signature changed, the assertion in doConnect would silently
+// become a no-op and in-tunnel traffic would be dropped by the kill switch —
+// this compile-time guard fails the build instead.
+var _ interface {
+	SetTunnelInterface(string) error
+} = (*darwinKillSwitch)(nil)
+
+func TestSetTunnelInterface_NoopWhenDisabled(t *testing.T) {
+	ks := &darwinKillSwitch{}
+	if err := ks.SetTunnelInterface("utun9"); err != nil {
+		t.Fatalf("SetTunnelInterface on a disabled kill switch: %v", err)
+	}
+	if ks.tunnelIf != "utun9" {
+		t.Fatalf("tunnelIf = %q, want utun9", ks.tunnelIf)
+	}
+	if ks.enabled {
+		t.Fatal("kill switch must stay disabled (no pfctl exec on the disabled path)")
+	}
+}
+
 func TestBuildPFRules_ContainsServerIP(t *testing.T) {
 	r := buildPFRules(net.ParseIP("203.0.113.42"), nil, "utun4")
 	if !strings.Contains(r, "to 203.0.113.42") {
