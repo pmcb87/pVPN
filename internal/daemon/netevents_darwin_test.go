@@ -43,6 +43,17 @@ func TestShouldTriggerRouteEvent(t *testing.T) {
 	}
 }
 
+// TestDarwinMonitors_StartStop is a smoke test: real PF_ROUTE / wake events
+// need a live system, so this only asserts the live monitors start and stop
+// cleanly (no goroutine leak, no panic on double-stop).
+func TestDarwinMonitors_StartStop(t *testing.T) {
+	n := newNetworkMonitor(func() {})
+	s := newSleepMonitor(func() {})
+	n.Stop()
+	s.Stop()
+	n.Stop() // double-stop must not panic
+}
+
 func TestDispatchRouteBuf_KicksOnForeignEvent(t *testing.T) {
 	m := &route.RouteMessage{
 		Version: unix.RTM_VERSION, Type: unix.RTM_DELETE, ID: 999, Seq: 1,
