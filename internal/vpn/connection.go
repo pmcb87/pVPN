@@ -13,6 +13,7 @@ import (
 
 	"github.com/YourDoritos/pvpn/internal/api"
 	"github.com/YourDoritos/pvpn/internal/network"
+	"github.com/YourDoritos/pvpn/internal/proxy"
 	"github.com/YourDoritos/pvpn/internal/stealth"
 )
 
@@ -73,16 +74,23 @@ type Connection struct {
 	// only while connected in proxy mode, and is also stored in wg or
 	// stealthMgr so Stats() and teardown() work unchanged.
 	proxyTun *netstackTunnel
-	routes   Router
-	ks       KillSwitch
-	la       *LocalAgent
-	portFwd  *PortForwarder
-	sysctl   *sysctlHardener // F-10: ARP/LAN leak defenses
-	info     ConnectionInfo
-	protocol string // "wireguard" or "stealth"
-	mode     string // "", "tunnel" (host tunnel) or "proxy" (netstack + local proxy)
-	onState  func(State)
-	onLog    func(string)
+	// proxy is the local SOCKS5/HTTP listener server for proxy mode. It is
+	// owned by the logical proxy session, not a single connect attempt:
+	// created once by doConnectProxy, kept bound across reconnects, and
+	// closed only on full teardown (user disconnect or connect failure).
+	proxy           *proxy.Server
+	proxySOCKS5Addr string
+	proxyHTTPAddr   string
+	routes          Router
+	ks              KillSwitch
+	la              *LocalAgent
+	portFwd         *PortForwarder
+	sysctl          *sysctlHardener // F-10: ARP/LAN leak defenses
+	info            ConnectionInfo
+	protocol        string // "wireguard" or "stealth"
+	mode            string // "", "tunnel" (host tunnel) or "proxy" (netstack + local proxy)
+	onState         func(State)
+	onLog           func(string)
 
 	// Reconnection state
 	reconnect       bool
@@ -189,6 +197,40 @@ func (c *Connection) currentNet() *netstack.Net {
 	return nil
 }
 
+// SetProxyConfig stores the loopback listen addresses for proxy mode. The
+// daemon calls this before Connect in proxy mode; doConnectProxy reads them
+// to bind the local SOCKS5/HTTP server.
+func (c *Connection) SetProxyConfig(socks5, http string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.proxySOCKS5Addr = socks5
+	c.proxyHTTPAddr = http
+}
+
+// ProxyAddrs returns the actually-bound SOCKS5 and HTTP listener addresses,
+// or "","" when no proxy server is running (tunnel mode, or not connected).
+func (c *Connection) ProxyAddrs() (socks5, http string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.proxy != nil {
+		return c.proxy.Addrs()
+	}
+	return "", ""
+}
+
+// proxyDialerProvider is the proxy.DialerProvider handed to the local proxy
+// server. It returns a live Dialer over the current netstack when a tunnel is
+// up, or the nil interface during the teardown→reconnect window so in-flight
+// proxy requests fail cleanly (SOCKS5 0x01 / HTTP 502) and resume once the new
+// tunnel is up. The method value c.proxyDialerProvider is a proxy.DialerProvider.
+func (c *Connection) proxyDialerProvider() proxy.Dialer {
+	n := c.currentNet()
+	if n == nil {
+		return nil
+	}
+	return nsDialer{n: n}
+}
+
 // Connect establishes a VPN connection to the given server.
 // On ANY failure, all partially-created resources are torn down so the
 // host network is never left in a broken state.
@@ -219,6 +261,11 @@ func (c *Connection) Connect(ctx context.Context, server *api.LogicalServer, kp 
 	if err == nil {
 		// Start monitoring for reconnection
 		c.monitorConnection()
+	} else {
+		// Overall connect failure — full teardown of the logical session,
+		// including the local proxy server. No-op in tunnel mode (c.proxy
+		// is nil). On success the server is kept so it survives reconnects.
+		c.closeProxyServer()
 	}
 	return err
 }
@@ -564,6 +611,30 @@ func (c *Connection) doConnectProxy(ctx context.Context, server *api.LogicalServ
 		return fmt.Errorf("physical server %s has no entry IP", ps.Domain)
 	}
 
+	// Create the local proxy listener server once per logical proxy session.
+	// Bound early (before any tunnel is built) so a bad or in-use listen
+	// address fails the connect fast. Smart fallback's second attempt and
+	// every reconnect re-enter doConnectProxy and REUSE this server — the
+	// dialer provider returns nil while the tunnel is down, so the listeners
+	// stay bound and requests fail cleanly until the new tunnel is up.
+	c.mu.RLock()
+	haveProxy := c.proxy != nil
+	socks5Addr := c.proxySOCKS5Addr
+	httpAddr := c.proxyHTTPAddr
+	c.mu.RUnlock()
+	if !haveProxy {
+		if socks5Addr == "" {
+			return fmt.Errorf("proxy listen address not configured")
+		}
+		srv, err := proxy.New(proxy.Config{SOCKS5Listen: socks5Addr, HTTPListen: httpAddr}, c.proxyDialerProvider, c.onLog)
+		if err != nil {
+			return err // bad/in-use listen addr — fail fast, nothing else built yet
+		}
+		c.mu.Lock()
+		c.proxy = srv
+		c.mu.Unlock()
+	}
+
 	// Proxy mode carries all traffic in-process through the netstack, so
 	// there is no host kill switch to install. Clear any leftover kill
 	// switch (runtime table + Linux preboot) so it can't block the tunnel's
@@ -823,7 +894,12 @@ func (c *Connection) Disconnect() error {
 
 	c.setState(StateDisconnecting)
 
-	if err := c.teardown(); err != nil {
+	err := c.teardown()
+	// Close the local proxy server on full (user) disconnect regardless of
+	// the teardown result — the listeners must go either way. No-op in
+	// tunnel mode where c.proxy is nil.
+	c.closeProxyServer()
+	if err != nil {
 		c.setError(err)
 		return err
 	}
@@ -1360,6 +1436,19 @@ func (c *Connection) teardown(keepKillSwitch ...bool) error {
 	}
 
 	return firstErr
+}
+
+// closeProxyServer closes and clears the local proxy listener server. Used
+// on full teardown only (user disconnect or overall connect failure); it is
+// NOT called from teardown(), so the listeners stay bound across reconnects.
+func (c *Connection) closeProxyServer() {
+	c.mu.Lock()
+	p := c.proxy
+	c.proxy = nil
+	c.mu.Unlock()
+	if p != nil {
+		_ = p.Close()
+	}
 }
 
 // ForwardedPort returns the currently assigned external port (0 if none).
