@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 // Unit tests for routes.go rule construction. These don't touch real

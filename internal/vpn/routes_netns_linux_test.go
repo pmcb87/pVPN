@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 // F-17 regression guard: the VPN server endpoint must get a `throw` route
