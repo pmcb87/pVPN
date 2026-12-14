@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"sync"
+
+	"github.com/YourDoritos/pvpn/internal/config"
 )
 
 // Client connects to the pvpnd daemon via Unix socket.
@@ -22,7 +24,7 @@ type Client struct {
 
 // Dial connects to the daemon.
 func Dial() (*Client, error) {
-	return DialPath(SocketPath)
+	return DialPath(config.SocketPath())
 }
 
 // DialPath connects to the daemon at a custom socket path.

@@ -1,3 +1,5 @@
+//go:build linux
+
 package daemon
 
 import (
@@ -16,13 +18,13 @@ type sleepMonitor struct {
 }
 
 // newSleepMonitor subscribes to org.freedesktop.login1.Manager.PrepareForSleep.
-// Returns nil (no error) if D-Bus or logind is unavailable — sleep monitoring
-// is best-effort.
-func newSleepMonitor(onWake func()) *sleepMonitor {
+// Returns a no-op monitor (no error) if D-Bus or logind is unavailable — sleep
+// monitoring is best-effort.
+func newSleepMonitor(onWake func()) netEvents {
 	conn, err := dbus.SystemBus()
 	if err != nil {
 		log.Printf("Sleep monitor: D-Bus unavailable: %v", err)
-		return nil
+		return noopEvents{}
 	}
 
 	// Subscribe to the PrepareForSleep signal from logind.
@@ -32,7 +34,7 @@ func newSleepMonitor(onWake func()) *sleepMonitor {
 	call := conn.BusObject().Call("org.freedesktop.DBus.AddMatch", 0, matchRule)
 	if call.Err != nil {
 		log.Printf("Sleep monitor: failed to add D-Bus match rule: %v", call.Err)
-		return nil
+		return noopEvents{}
 	}
 
 	m := &sleepMonitor{

@@ -1,3 +1,5 @@
+//go:build linux
+
 package daemon
 
 import (
@@ -63,10 +65,10 @@ type linkState struct {
 }
 
 // newNetworkMonitor starts netlink subscriptions and returns a running
-// monitor. Returns nil (without error) if netlink is unavailable — the
+// monitor. Returns a no-op monitor (without error) if netlink is unavailable — the
 // daemon falls back to the old WireGuard-handshake polling behavior,
 // which is slower but still correct.
-func newNetworkMonitor(onChange func()) *networkMonitor {
+func newNetworkMonitor(onChange func()) netEvents {
 	m := &networkMonitor{
 		onChange:  onChange,
 		stop:      make(chan struct{}),
@@ -77,13 +79,13 @@ func newNetworkMonitor(onChange func()) *networkMonitor {
 	linkCh := make(chan netlink.LinkUpdate, 16)
 	if err := netlink.LinkSubscribe(linkCh, m.stop); err != nil {
 		log.Printf("Network monitor: link subscribe failed: %v", err)
-		return nil
+		return noopEvents{}
 	}
 
 	addrCh := make(chan netlink.AddrUpdate, 16)
 	if err := netlink.AddrSubscribe(addrCh, m.stop); err != nil {
 		log.Printf("Network monitor: addr subscribe failed: %v", err)
-		return nil
+		return noopEvents{}
 	}
 
 	// Debounce channel: collapses a burst of events (NM reconfiguring

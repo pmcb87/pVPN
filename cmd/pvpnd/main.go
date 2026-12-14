@@ -13,7 +13,6 @@ import (
 	"github.com/YourDoritos/pvpn/internal/api"
 	"github.com/YourDoritos/pvpn/internal/config"
 	"github.com/YourDoritos/pvpn/internal/daemon"
-	"github.com/YourDoritos/pvpn/internal/ipc"
 )
 
 // version is injected at build time via -ldflags "-X main.version=...".
@@ -127,7 +126,7 @@ func run() error {
 		os.Exit(0)
 	}()
 
-	socketPath := ipc.SocketPath
+	socketPath := config.SocketPath()
 	if p := os.Getenv("PVPN_SOCKET"); p != "" {
 		socketPath = p
 	}

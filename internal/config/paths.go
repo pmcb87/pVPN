@@ -30,6 +30,9 @@ func DataDir() string {
 	return dataDir
 }
 
+// SocketPath returns the per-OS IPC socket path.
+func SocketPath() string { return osSocketPath }
+
 // DebugPaths prints the resolved paths (for troubleshooting).
 func DebugPaths() string {
 	return fmt.Sprintf("config=%s data=%s session=%s", ConfigDir(), DataDir(), SessionFile())

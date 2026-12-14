@@ -71,8 +71,8 @@ type Daemon struct {
 	serverCache *api.ServerCache
 
 	listener net.Listener
-	sleepMon *sleepMonitor
-	netMon   *networkMonitor
+	sleepMon netEvents
+	netMon   netEvents
 	ctx      context.Context
 	cancel   context.CancelFunc
 }
@@ -88,6 +88,10 @@ func New(cfg *config.Config, client *api.Client, store *api.SessionStore) *Daemo
 		sessionReady: make(chan struct{}),
 		ctx:          ctx,
 		cancel:       cancel,
+		// Never a nil interface: Stop() may run before Run() starts the
+		// real monitors (e.g. a signal during early startup).
+		sleepMon: noopEvents{},
+		netMon:   noopEvents{},
 	}
 }
 
