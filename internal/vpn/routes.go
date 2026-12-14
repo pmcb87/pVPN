@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 import (
@@ -23,7 +25,7 @@ import (
 //
 //	-> main table -> real gateway -> VPN server
 type RouteManager struct {
-	link     netlink.Link
+	ifName   string // tunnel interface name; resolved to a link on demand
 	serverIP net.IP // WireGuard server endpoint IP (for the F-17 exception below)
 	rules    []*netlink.Rule
 
@@ -35,12 +37,10 @@ type RouteManager struct {
 // SetOnLog routes user-visible route problems to the given sink.
 func (rm *RouteManager) SetOnLog(f func(string)) { rm.onLog = f }
 
-// NewRouteManager creates a route manager for the given VPN interface.
-// serverIP is the VPN server's endpoint IP; it is exempted from the
-// VPN policy table so the inbound WireGuard handshake reply is delivered
-// to the local socket instead of being steered into the tunnel.
-func NewRouteManager(link netlink.Link, serverIP net.IP) *RouteManager {
-	return &RouteManager{link: link, serverIP: serverIP}
+// NewRouteManager creates a route manager. The tunnel interface and the
+// server endpoint are supplied to Up.
+func NewRouteManager() *RouteManager {
+	return &RouteManager{}
 }
 
 // Up sets up fwmark-based policy routing.
@@ -71,7 +71,19 @@ func NewRouteManager(link netlink.Link, serverIP net.IP) *RouteManager {
 // FIRST for unmarked packets and only suppressed /0 matches — any
 // longer prefix (a TunnelVision-injected /24 for example) won and
 // routed around the tunnel. The suppress rule is no longer used.
-func (rm *RouteManager) Up() error {
+//
+// ifName is the tunnel interface. serverIP is the VPN server's endpoint IP;
+// it is exempted from the VPN policy table so the inbound WireGuard
+// handshake reply is delivered to the local socket instead of being
+// steered into the tunnel.
+func (rm *RouteManager) Up(ifName string, serverIP net.IP) error {
+	rm.ifName = ifName
+	rm.serverIP = serverIP
+	link, err := netlink.LinkByName(ifName)
+	if err != nil {
+		return fmt.Errorf("resolve tunnel interface %q: %w", ifName, err)
+	}
+
 	// Clean up any stale rules/routes from a previous session
 	cleanupRules()
 	cleanupRoutes()
@@ -127,7 +139,7 @@ func (rm *RouteManager) Up() error {
 	// Add default route through VPN interface in our custom table
 	_, allIPv4, _ := net.ParseCIDR("0.0.0.0/0")
 	vpnRoute := &netlink.Route{
-		LinkIndex: rm.link.Attrs().Index,
+		LinkIndex: link.Attrs().Index,
 		Dst:       allIPv4,
 		Table:     RouteTable,
 		Scope:     netlink.SCOPE_LINK,
@@ -268,7 +280,7 @@ func (rm *RouteManager) Up() error {
 	// Default routes (/0) are excluded from the snapshot because the
 	// VPN table's own default route (added above) is the one we want
 	// to use for internet-bound traffic.
-	snapshotLANRoutes(rm.link.Attrs().Index)
+	snapshotLANRoutes(link.Attrs().Index)
 
 	return nil
 }
@@ -322,7 +334,7 @@ func snapshotLANRoutes(tunnelIfIndex int) {
 	log.Printf("routes: snapshot done (%d routes copied to VPN table)", copied)
 }
 
-// RefreshLANSnapshot re-runs the LAN snapshot into the VPN routing
+// RefreshLAN re-runs the LAN snapshot into the VPN routing
 // table. Needed because when the physical NIC goes down (cable pull,
 // WiFi switch, NetworkManager reconfig), the kernel automatically
 // purges every route pointing at that interface from *every* table —
@@ -336,11 +348,16 @@ func snapshotLANRoutes(tunnelIfIndex int) {
 //
 // The underlying snapshotLANRoutes is idempotent: RouteAdd on a
 // duplicate returns "file exists" and is swallowed with a skip log.
-func (rm *RouteManager) RefreshLANSnapshot() {
-	if rm == nil || rm.link == nil {
+func (rm *RouteManager) RefreshLAN() {
+	if rm == nil || rm.ifName == "" {
 		return
 	}
-	snapshotLANRoutes(rm.link.Attrs().Index)
+	link, err := netlink.LinkByName(rm.ifName)
+	if err != nil {
+		log.Printf("routes: refresh LAN: resolve %q: %v", rm.ifName, err)
+		return
+	}
+	snapshotLANRoutes(link.Attrs().Index)
 }
 
 // Down removes all VPN routes and rules.

@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 // F-17 regression guard: the VPN server endpoint must get a `throw` route
@@ -94,8 +96,8 @@ func TestNetNS_ThrowRouteForServerEndpoint(t *testing.T) {
 	// on-subnet address here would mask the bug entirely.
 	serverIP := net.ParseIP("203.0.113.7")
 
-	rm := NewRouteManager(link, serverIP)
-	if err := rm.Up(); err != nil {
+	rm := NewRouteManager()
+	if err := rm.Up("pvpn0", serverIP); err != nil {
 		t.Fatalf("RouteManager.Up: %v", err)
 	}
 	defer rm.Down()

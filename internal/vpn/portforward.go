@@ -51,8 +51,8 @@ const (
 	// Retry pacing after a failure, with exponential backoff. A server
 	// without port forwarding must not cost a request every few seconds
 	// for the life of the session.
-	natPMPRetryMin = 15 * time.Second
-	natPMPRetryMax = 5 * time.Minute
+	minNATPMPRetry = 15 * time.Second
+	maxNATPMPRetry = 5 * time.Minute
 
 	// natPMPStopGrace bounds how long teardown waits for the mapping loop
 	// to unwind before abandoning it. Disconnect must stay responsive even
@@ -121,7 +121,7 @@ func (pf *PortForwarder) run(ctx context.Context) {
 		announced uint16
 		lastErr   string
 	)
-	backoff := natPMPRetryMin
+	backoff := minNATPMPRetry
 
 	for {
 		port, both, err := pf.mapBoth()
@@ -158,11 +158,11 @@ func (pf *PortForwarder) run(ctx context.Context) {
 		wait := natPMPRenewEvery
 		if pf.Port() == 0 {
 			wait = backoff
-			if backoff < natPMPRetryMax {
+			if backoff < maxNATPMPRetry {
 				backoff *= 2
 			}
 		} else {
-			backoff = natPMPRetryMin
+			backoff = minNATPMPRetry
 		}
 
 		timer := time.NewTimer(wait)

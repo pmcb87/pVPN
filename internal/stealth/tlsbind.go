@@ -95,9 +95,7 @@ func (b *TLSBind) dialTCP() error {
 			}
 			var setsockoptErr error
 			err := c.Control(func(fd uintptr) {
-				setsockoptErr = syscall.SetsockoptInt(
-					int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, int(b.fwmark),
-				)
+				setsockoptErr = setSockMark(int(fd), int(b.fwmark))
 			})
 			if err != nil {
 				return err

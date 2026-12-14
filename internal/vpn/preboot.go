@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 import (
@@ -7,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/YourDoritos/pvpn/internal/config"
 )
 
 // Pre-boot kill switch persistence.
@@ -28,15 +32,15 @@ import (
 // Both files live in /var/lib so they persist across reboots (unlike /run)
 // and are writable only by the daemon (which runs as root).
 
-const (
-	prebootDir       = "/var/lib/pvpn"
-	prebootRulesPath = "/var/lib/pvpn/preboot.nft"
-	prebootStatePath = "/var/lib/pvpn/killswitch.state"
+var (
+	prebootDir       = config.DataDir()
+	prebootRulesPath = filepath.Join(config.DataDir(), "preboot.nft")
+	prebootStatePath = filepath.Join(config.DataDir(), "killswitch.state")
 	// apiIPsPath stores the pre-resolved Proton API IPs, one per line,
 	// for pvpnd to consume at startup. Used to bypass DNS (which is
 	// blocked by the preboot kill switch) on the first API call after
 	// reboot — see api.Client.SetPinnedAPIIPs.
-	apiIPsPath = "/var/lib/pvpn/api-ips.txt"
+	apiIPsPath = filepath.Join(config.DataDir(), "api-ips.txt")
 )
 
 // WritePrebootKillSwitch persists the current kill switch state so that

@@ -16,8 +16,8 @@ const SocketGroup = "pvpn"
 // configDir and dataDir hold the resolved paths. They default to the
 // system locations and can be overridden in tests via setTestDirs.
 var (
-	configDir = "/etc/pvpn"
-	dataDir   = "/var/lib/pvpn"
+	configDir = osConfigDir
+	dataDir   = osDataDir
 )
 
 // ConfigDir returns the configuration directory (/etc/pvpn).
@@ -29,6 +29,9 @@ func ConfigDir() string {
 func DataDir() string {
 	return dataDir
 }
+
+// SocketPath returns the per-OS IPC socket path.
+func SocketPath() string { return osSocketPath }
 
 // DebugPaths prints the resolved paths (for troubleshooting).
 func DebugPaths() string {

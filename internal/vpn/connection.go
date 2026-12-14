@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os/exec"
 	"sync"
 	"time"
 
 	"github.com/YourDoritos/pvpn/internal/api"
 	"github.com/YourDoritos/pvpn/internal/network"
 	"github.com/YourDoritos/pvpn/internal/stealth"
-	"github.com/vishvananda/netlink"
 )
 
 // State represents the VPN connection state.
@@ -66,10 +64,10 @@ type Connection struct {
 	client     *api.Client
 	dnsBackend network.DNSBackend
 
-	wg         *WireGuardManager
-	stealthMgr *stealth.StealthManager
-	routes     *RouteManager
-	ks         *KillSwitch
+	wg         Tunnel
+	stealthMgr Tunnel
+	routes     Router
+	ks         KillSwitch
 	la         *LocalAgent
 	portFwd    *PortForwarder
 	sysctl     *sysctlHardener // F-10: ARP/LAN leak defenses
@@ -98,17 +96,6 @@ type Connection struct {
 
 	// Wake channel — poked by daemon on system resume to skip backoff
 	wakeCh chan struct{}
-}
-
-// tunnelLink returns the netlink.Link for whichever tunnel is active.
-func (c *Connection) tunnelLink() netlink.Link {
-	if c.stealthMgr != nil {
-		return c.stealthMgr.Link()
-	}
-	if c.wg != nil {
-		return c.wg.Link()
-	}
-	return nil
 }
 
 // tunnelIfIndex returns the interface index for whichever tunnel is active.
@@ -287,7 +274,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 	// toggled off without a reconnect, or daemon crashed mid-flow),
 	// we tear it down here so the handshake can go through.
 	if enableKillSwitch {
-		ks, err := NewKillSwitch()
+		ks, err := newKillSwitch()
 		if err != nil {
 			return fmt.Errorf("create kill switch: %w", err)
 		}
@@ -320,11 +307,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		c.ks = ks
 		c.mu.Unlock()
 	} else {
-		// Kill switch not requested but preboot table may still exist.
-		// Tear it down so the handshake can dial out. Matches the
-		// cleanup path in ClearPrebootKillSwitch.
-		exec.Command("nft", "delete", "table", "inet", tableName).Run()
-		_ = ClearPrebootKillSwitch()
+		clearLeftoverKillSwitch()
 	}
 
 	// Step 0.5: Apply sysctl hardening (F-10). This closes the ARP/LAN
@@ -340,7 +323,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 	c.mu.Unlock()
 
 	// Step 1: Create tunnel (kernel WireGuard or stealth WireGuard-over-TLS)
-	var tunnelLink netlink.Link
+	var tunnelName string
 	var tunnelIfIndex int
 
 	if protocol == "stealth" {
@@ -351,49 +334,52 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 			stealthPort = clientCfg.DefaultPorts.WireGuard.TCP[0]
 		}
 
-		sm := stealth.NewStealthManager()
-		sm.OnLog = c.onLog
-		sCfg := &stealth.StealthConfig{
+		tun, err := newTunnel("stealth", c.onLog)
+		if err != nil {
+			return err
+		}
+		tcfg := &TunnelConfig{
 			PrivateKey: kp.WireGuardPrivateKey,
 			PublicKey:  ps.X25519PublicKey,
 			ServerIP:   ps.EntryIP,
 			Port:       stealthPort,
 			Address:    DefaultVPNAddress,
+			Protocol:   "stealth",
 		}
-		if err := sm.Up(sCfg); err != nil {
+		if err := tun.Up(tcfg); err != nil {
 			return fmt.Errorf("bring up stealth tunnel: %w", err)
 		}
 		c.mu.Lock()
-		c.stealthMgr = sm
+		c.stealthMgr = tun
 		c.mu.Unlock()
-		tunnelLink = sm.Link()
-		tunnelIfIndex = sm.IfIndex()
+		tunnelName = tun.InterfaceName()
+		tunnelIfIndex = tun.IfIndex()
 	} else {
-		wg, err := NewWireGuardManager()
+		tun, err := newTunnel("wireguard", c.onLog)
 		if err != nil {
-			return fmt.Errorf("create wireguard manager: %w", err)
+			return err
 		}
-		wgCfg := &WireGuardConfig{
+		tcfg := &TunnelConfig{
 			PrivateKey: kp.WireGuardPrivateKey,
 			PublicKey:  ps.X25519PublicKey,
 			Endpoint:   fmt.Sprintf("%s:51820", ps.EntryIP),
 			Address:    DefaultVPNAddress,
+			Protocol:   "wireguard",
 		}
-		if err := wg.Up(wgCfg); err != nil {
-			wg.Close()
+		if err := tun.Up(tcfg); err != nil {
+			tun.Close()
 			return fmt.Errorf("bring up wireguard: %w", err)
 		}
 		c.mu.Lock()
-		c.wg = wg
+		c.wg = tun
 		c.mu.Unlock()
-		tunnelLink = wg.Link()
-		tunnelIfIndex = wg.IfIndex()
+		tunnelName = tun.InterfaceName()
+		tunnelIfIndex = tun.IfIndex()
 	}
 
 	// Step 2: Set up fwmark-based policy routing
-	routes := NewRouteManager(tunnelLink, serverIP)
-	routes.SetOnLog(c.onLog)
-	if err := routes.Up(); err != nil {
+	routes := newRouter(c.onLog)
+	if err := routes.Up(tunnelName, serverIP); err != nil {
 		return fmt.Errorf("setup routes: %w", err)
 	}
 	c.mu.Lock()
@@ -540,7 +526,7 @@ func (c *Connection) SetKillSwitch(enable bool) error {
 		if serverIP == nil {
 			return fmt.Errorf("no active connection")
 		}
-		ks, err := NewKillSwitch()
+		ks, err := newKillSwitch()
 		if err != nil {
 			return err
 		}
@@ -623,7 +609,7 @@ func (c *Connection) RefreshLANSnapshot() {
 	if routes == nil {
 		return
 	}
-	routes.RefreshLANSnapshot()
+	routes.RefreshLAN()
 }
 
 // monitorConnection watches the WireGuard handshake and triggers
@@ -1007,58 +993,6 @@ func (c *Connection) waitForNetwork(ctx context.Context, timeout time.Duration) 
 	return WaitForDefaultRoute(ctx, timeout)
 }
 
-// WaitForDefaultRoute polls until a default gateway is present in the main
-// routing table, meaning the underlying network (WiFi/ethernet) is back after
-// suspend. It returns as soon as the route appears (checked every 500ms), so
-// it is NOT a static timer — timeout only bounds the worst case. Returns true
-// if the route came back within the timeout, false if the timeout or ctx
-// elapsed first. Exported so the daemon's manual connect path can wait for the
-// network exactly like the reconnect loop does, rather than firing a cert
-// request into a dead route and spamming "network is unreachable".
-func WaitForDefaultRoute(ctx context.Context, timeout time.Duration) bool {
-	// Fast path: route is already up, don't wait for the first tick.
-	if hasDefaultRoute() {
-		return true
-	}
-	deadline := time.After(timeout)
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline:
-			return false
-		case <-ticker.C:
-			if hasDefaultRoute() {
-				return true
-			}
-		}
-	}
-}
-
-// hasDefaultRoute checks the main routing table (254) for a default route
-// with a gateway. This is a lightweight netlink check — no traffic is sent.
-func hasDefaultRoute() bool {
-	// Filter to main table only — we don't want to match the VPN table's
-	// default route which has no gateway.
-	filter := &netlink.Route{Table: 254} // main table
-	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, filter, netlink.RT_FILTER_TABLE)
-	if err != nil {
-		return false
-	}
-	for _, r := range routes {
-		// Default route: Dst is nil or 0.0.0.0/0, and has a gateway
-		isDefault := r.Dst == nil || (r.Dst.IP.Equal(net.IPv4zero) && r.Dst.Mask != nil &&
-			net.IP(r.Dst.Mask).Equal(net.IPv4zero))
-		if isDefault && r.Gw != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // Stats returns the current WireGuard peer statistics.
 func (c *Connection) Stats() (*PeerStats, error) {
 	c.mu.RLock()
@@ -1067,11 +1001,7 @@ func (c *Connection) Stats() (*PeerStats, error) {
 	c.mu.RUnlock()
 
 	if sm != nil {
-		rx, tx, hs, err := sm.Stats()
-		if err != nil {
-			return nil, err
-		}
-		return &PeerStats{RxBytes: rx, TxBytes: tx, LastHandshake: hs}, nil
+		return sm.Stats()
 	}
 	if wg != nil {
 		return wg.Stats()

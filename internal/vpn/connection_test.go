@@ -73,9 +73,6 @@ func TestConnectionInitialState(t *testing.T) {
 	if got := c.State(); got != StateDisconnected {
 		t.Errorf("initial state = %v, want Disconnected", got)
 	}
-	if c.tunnelLink() != nil {
-		t.Error("tunnelLink should be nil before Connect")
-	}
 	if c.tunnelIfIndex() != 0 {
 		t.Errorf("tunnelIfIndex = %d, want 0", c.tunnelIfIndex())
 	}

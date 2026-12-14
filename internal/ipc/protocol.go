@@ -8,10 +8,6 @@ import (
 	"net"
 )
 
-const (
-	SocketPath = "/run/pvpn/pvpn.sock"
-)
-
 // Request is a command from client to daemon.
 type Request struct {
 	Command string          `json:"command"`
