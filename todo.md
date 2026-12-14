@@ -25,7 +25,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [x] Config: `[connection] mode` (default tunnel), `[proxy] socks5_listen` / `http_listen` + defaults. *(Task 5, commit 7b71ab7)*
 - [x] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`; `Client.Connect(server, protocol, mode)`. *(Task 6, commit 11101c2)*
 - [x] CLI `pvpnctl connect --mode proxy|tunnel` + proxy status output (`socks5h://`, kill switch n/a). *(Task 7, commit bbda911)*
-- [ ] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint).
+- [x] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint, kill switch n/a); en/de/fr. *(Task 8, commit 32fd6ea)*
 - [ ] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` (routing table); session key from `kern.uuid` (§6.5); launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4). (darwin `ForceCleanup`/sysctl already no-op from M0.)
 - [ ] Hermetic proxy E2E test (§14): two netstack wireguard-go devices via `conn/bindtest`; fake server TCP/UDP echo + DNS responder; drive real SOCKS5 + HTTP clients; cover connected-check and tunnel-down failures.
 - [ ] Docs: update README (macOS/proxy status + quickstart); `docs/architecture.md`; `docs/usage.md` (proxy setup, `socks5h://`).
