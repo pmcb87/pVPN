@@ -44,6 +44,9 @@ Saved connection profiles (one-key connect; skip-invalid-with-warning; paid seco
 - [ ] Two transient TUI strings are intentionally NOT translated yet (plain English): the delete-confirm prompt and the in-form validation messages (`name is required`, etc.). Possible follow-up to add en/de/fr keys.
 - [ ] Real-device / live-daemon manual checks still owed: TUI Profiles tab list/connect/edit/delete against a running daemon; Status tab live rates/latency/exit IP on a real connection (tunnel and proxy mode; exit IP vs a Secure Core server per G1(c)); save-as-profile round-trip (`S` -> appears in Profiles tab and `config.toml`); a deliberately malformed `[[profile]]` is skipped with a warning (daemon still starts, `pvpnctl profiles` shows it); boot auto-connect with `auto_connect_profile`.
 
+**Known limitation / tech-debt (M3, from the final review — non-blocking):**
+- [ ] A malformed `[[profile]]` is skipped-with-warning on load (by design, D12), but because `Save` re-emits only the valid `cfg.Profiles`, the broken block is **silently dropped from `config.toml` on the next connect/edit** (the daemon rewrites config on every successful connect). The warning is logged + shown in `pvpnctl profiles`/TUI, so the user is told, but they lose the chance to hand-fix the original. Consider a future "preserve unparsed `[[profile]]` blocks" pass, or at least a doc note that a warned profile must be fixed before the next connect.
+
 ## M4 — port forwarding in proxy mode (spec §11)
 NAT-PMP client with injectable UDP dialer; netstack inbound TCP/UDP relay to `127.0.0.1:P`; UDP NAT table (60s idle); status updates on port change.
 
