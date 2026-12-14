@@ -25,8 +25,8 @@ type linuxKillSwitch struct {
 	lastAPIIPs   []net.IP
 }
 
-// NewKillSwitch creates a kill switch manager.
-func NewKillSwitch() (*linuxKillSwitch, error) {
+// newLinuxKillSwitch creates a kill switch manager.
+func newLinuxKillSwitch() (*linuxKillSwitch, error) {
 	// Verify nft is available
 	if _, err := exec.LookPath("nft"); err != nil {
 		return nil, fmt.Errorf("nft not found: %w (is nftables installed?)", err)

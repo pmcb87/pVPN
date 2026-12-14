@@ -3,7 +3,7 @@
 package vpn
 
 func newKillSwitch() (KillSwitch, error) {
-	ks, err := NewKillSwitch()
+	ks, err := newLinuxKillSwitch()
 	if err != nil {
 		return nil, err
 	}
