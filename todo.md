@@ -20,7 +20,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [x] DNS through tunnel (resolve domain targets at `10.2.0.1` / custom DNS, via netstack); `nsDialer` implements the `Dialer` interface (IPv4-only, matching the netstack). *(Task 9a, commit 97486a2)*
 - [x] Connection `mode` = tunnel | proxy; proxy branch in `doConnect` (no Router/DNS/sysctl/KillSwitch; clear leftover KS + preboot on proxy start). *(Task 9a)*
 - [x] "Connected" check for proxy (§7.5): non-zero `last_handshake_time_sec` + a DNS probe through the tunnel; smart fallback WG→Stealth in the same 5s window. *(Task 9a)*
-- [ ] Failure behaviour (§7.6): tunnel down → SOCKS5 `0x01`, HTTP `502`; never fall back to direct; listeners stay bound while reconnecting.
+- [x] Failure behaviour (§7.6): tunnel down → SOCKS5 `0x01`, HTTP `502`; never fall back to direct; listeners stay bound while reconnecting (dialer provider returns nil during the teardown→reconnect window). *(Tasks 2/3 handlers + 9b lifecycle, commit 1a5fe84)*
 - [x] Loopback-only listener server (D12 validation + §12 "address in use" message) — `internal/proxy/server.go`. *(Task 4, commit 9132931)*
 - [x] Config: `[connection] mode` (default tunnel), `[proxy] socks5_listen` / `http_listen` + defaults. *(Task 5, commit 7b71ab7)*
 - [x] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`; `Client.Connect(server, protocol, mode)`. *(Task 6, commit 11101c2)*
