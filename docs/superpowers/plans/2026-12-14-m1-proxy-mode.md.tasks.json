@@ -11,12 +11,12 @@
     {"id": 8, "subject": "Task 8: TUI — mode setting + proxy status", "status": "completed", "blockedBy": [6]},
     {"id": 9, "subject": "Task 9a: Connection — mode attribute + proxy connect path + connected-check", "status": "completed", "blockedBy": [1, 4]},
     {"id": 10, "subject": "Task 9b: Connection — proxy server lifecycle, reconnect, teardown", "status": "completed", "blockedBy": [9, 5]},
-    {"id": 11, "subject": "Task 10: Daemon wiring", "status": "pending", "blockedBy": [10, 6, 5]},
+    {"id": 11, "subject": "Task 10: Daemon wiring", "status": "completed", "blockedBy": [10, 6, 5]},
     {"id": 12, "subject": "Task 11: Hermetic proxy end-to-end test", "status": "pending", "blockedBy": [1, 4, 9]},
     {"id": 13, "subject": "Task 12: Session key from kern.uuid on macOS", "status": "pending"},
     {"id": 14, "subject": "Task 13: Real darwin default-route detection", "status": "pending"},
     {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "pending"},
     {"id": 16, "subject": "Task 15: Documentation — README, architecture, usage; todo upkeep", "status": "pending", "blockedBy": [11, 12]}
   ],
-  "lastUpdated": "2026-12-14T06:30:00Z"
+  "lastUpdated": "2026-12-14T07:00:00Z"
 }
