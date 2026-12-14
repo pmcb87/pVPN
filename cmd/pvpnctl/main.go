@@ -209,7 +209,7 @@ func parseConnectArgs(args []string) (connectOpts, error) {
 
 func cmdConnect(client *ipc.Client, opts connectOpts) {
 	fmt.Printf("Connecting to %s...\n", opts.server)
-	if err := client.Connect(opts.server, opts.protocol, opts.mode); err != nil {
+	if err := client.Connect(opts.server, opts.protocol, opts.mode, ""); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

@@ -364,3 +364,89 @@ func TestModeFieldsOmittedWhenEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveStatsFieldsOmittedWhenZero(t *testing.T) {
+	data, err := json.Marshal(StatusData{State: "disconnected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"rx_rate"`, `"tx_rate"`, `"latency_ms"`, `"exit_ip"`, `"proxy_active"`} {
+		if bytes.Contains(data, []byte(key)) {
+			t.Errorf("zero StatusData JSON contains %s: %s", key, data)
+		}
+	}
+}
+
+func TestLiveStatsFieldsForwardCompat(t *testing.T) {
+	// An older daemon omits every new field; a newer client must decode
+	// cleanly and see zero values.
+	var sd StatusData
+	if err := json.Unmarshal([]byte(`{"state":"connected","server":"CH#1","rx_bytes":10,"tx_bytes":20}`), &sd); err != nil {
+		t.Fatalf("unmarshal StatusData: %v", err)
+	}
+	if sd.RxRate != 0 || sd.TxRate != 0 || sd.LatencyMS != 0 || sd.ExitIP != "" || sd.ProxyActive != 0 {
+		t.Errorf("new StatusData fields not zero: %+v", sd)
+	}
+	if sd.State != "connected" || sd.RxBytes != 10 || sd.TxBytes != 20 {
+		t.Errorf("existing fields lost: %+v", sd)
+	}
+
+	var su StatsUpdateData
+	if err := json.Unmarshal([]byte(`{"rx_bytes":1,"tx_bytes":2,"handshake_epoch":3}`), &su); err != nil {
+		t.Fatalf("unmarshal StatsUpdateData: %v", err)
+	}
+	if su.RxRate != 0 || su.TxRate != 0 || su.LatencyMS != 0 {
+		t.Errorf("new StatsUpdateData fields not zero: %+v", su)
+	}
+
+	var cp ConnectParams
+	if err := json.Unmarshal([]byte(`{"server":"x"}`), &cp); err != nil {
+		t.Fatalf("unmarshal ConnectParams: %v", err)
+	}
+	if cp.Profile != "" {
+		t.Errorf("Profile = %q, want empty", cp.Profile)
+	}
+}
+
+func TestConnectParamsProfileRoundTrip(t *testing.T) {
+	cp := ConnectParams{Server: "x", Profile: "US P2P"}
+	data, err := json.Marshal(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"profile":"US P2P"`)) {
+		t.Errorf("profile missing from JSON: %s", data)
+	}
+	var got ConnectParams
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got != cp {
+		t.Errorf("got %+v, want %+v", got, cp)
+	}
+
+	empty, _ := json.Marshal(ConnectParams{Server: "x"})
+	if bytes.Contains(empty, []byte(`"profile"`)) {
+		t.Errorf("empty Profile not omitted: %s", empty)
+	}
+}
+
+func TestLiveStatsFieldsRoundTrip(t *testing.T) {
+	sd := StatusData{State: "connected", RxRate: 1500, TxRate: 700, LatencyMS: 42, ExitIP: "203.0.113.5", ProxyActive: 3}
+	var sdGot StatusData
+	if err := json.Unmarshal(MarshalData(sd), &sdGot); err != nil {
+		t.Fatal(err)
+	}
+	if sdGot != sd {
+		t.Errorf("StatusData: got %+v, want %+v", sdGot, sd)
+	}
+
+	su := StatsUpdateData{RxBytes: 1, TxBytes: 2, Handshake: 3, RxRate: 4000, TxRate: 5000, LatencyMS: 17}
+	var suGot StatsUpdateData
+	if err := json.Unmarshal(MarshalData(su), &suGot); err != nil {
+		t.Fatal(err)
+	}
+	if suGot != su {
+		t.Errorf("StatsUpdateData: got %+v, want %+v", suGot, su)
+	}
+}

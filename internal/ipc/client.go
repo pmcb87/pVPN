@@ -124,8 +124,8 @@ func (c *Client) Status() (*StatusData, error) {
 	return &data, nil
 }
 
-func (c *Client) Connect(server, protocol, mode string) error {
-	resp, err := c.Do("connect", ConnectParams{Server: server, Protocol: protocol, Mode: mode})
+func (c *Client) Connect(server, protocol, mode, profile string) error {
+	resp, err := c.Do("connect", ConnectParams{Server: server, Protocol: protocol, Mode: mode, Profile: profile})
 	if err != nil {
 		return err
 	}
