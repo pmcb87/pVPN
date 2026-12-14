@@ -28,7 +28,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [x] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint, kill switch n/a); en/de/fr. *(Task 8, commit 32fd6ea)*
 - [x] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` via `x/net/route` *(Task 13, commit 500d0dd)*; session key from `kern.uuid` (§6.5) *(Task 12, commit 0c7762c)*; launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4) *(Task 14, commit 827a135 — live install is a real-device step, see below)*. (darwin `ForceCleanup`/sysctl already no-op from M0.)
 - [x] Hermetic proxy E2E test (§14): two netstack wireguard-go devices via `conn/bindtest`; fake server TCP/UDP echo + DNS responder; drive real SOCKS5 + HTTP clients; cover connected-check and tunnel-down failures. Found & fixed a real bug: `nsDialer.DialUDP` bound to `0.0.0.0` (gVisor "no route to host" on unconnected WriteTo) → now binds the tunnel address. *(Task 11, commits 4fb5976 + f00206f)*
-- [ ] Docs: update README (macOS/proxy status + quickstart); `docs/architecture.md`; `docs/usage.md` (proxy setup, `socks5h://`).
+- [x] Docs: update README (macOS/proxy status + quickstart); `docs/architecture.md`; `docs/usage.md` (proxy setup, `socks5h://`). *(Task 15)*
 
 ## M2 — native macOS full tunnel (spec §8)
 utun tunnel, routes (§8.2), scutil DNS (§8.3), IPv6 blocking, pf kill switch (§8.4), network-change/wake (§8.5), Stealth on utun, another-VPN conflict detection (§8.6), cleanup. Promote the M0-deferred interface shapes (`KillSwitchConfig`/`Verify()`, `NetEvents.Start(onChange,onWake)`).

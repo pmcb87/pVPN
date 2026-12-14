@@ -1,0 +1,353 @@
+# pVPN architecture
+
+This document describes how pVPN is put together: the three processes, the IPC
+between them, the two connection modes (tunnel and proxy), the per-OS platform
+layer, and the security model. For task-oriented instructions see
+[usage.md](usage.md). The authoritative design rationale lives in
+[superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md](superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md);
+the original Linux design is in [PROJECT_SPEC.md](PROJECT_SPEC.md).
+
+> **Platform status (milestone M1).** Linux supports both **tunnel mode**
+> (system-wide VPN) and **proxy mode**. macOS supports **proxy mode only**.
+> There is no system-wide/native tunnel on macOS yet; it is a later milestone
+> (M2). On macOS only the apps you point at the local SOCKS5/HTTP proxy are
+> protected. Throughout this document, anything described as "tunnel mode" is
+> Linux-only today.
+
+## 1. The three processes
+
+```
+pvpn (TUI) ───┐
+              ├── Unix socket (newline-delimited JSON) ──▶ pvpnd (root service)
+pvpnctl (CLI) ┘                                              ├─ internal/api: login, servers, certificates
+                                                             └─ vpn.Connection (one at a time)
+                                                                  mode = tunnel | proxy
+```
+
+| Binary | Runs as | Role | Source |
+|---|---|---|---|
+| `pvpnd` | root (systemd on Linux, launchd on macOS) | Owns the Proton session and the single active connection: tunnel/proxy setup, reconnects, certificate rotation, stats | `cmd/pvpnd`, `internal/daemon`, `internal/vpn` |
+| `pvpn` | your user | Terminal UI: login, server list/filters, settings, status | `cmd/pvpn`, `internal/tui` |
+| `pvpnctl` | your user | Scriptable CLI: `status`, `connect`, `disconnect`, `servers`, `login` | `cmd/pvpnctl` |
+
+**Why the daemon owns the connection.** The connection needs privileges (a
+WireGuard interface, routes, nftables and DNS changes in tunnel mode; a
+root-owned session store and the proxy listeners in both modes) and must
+outlive any UI. Putting it in a root daemon means closing the TUI never
+disconnects the VPN, the unprivileged clients need no capabilities, and
+scripts (`pvpnctl`, waybar, cron) get the same view as the TUI. `pvpnd` refuses
+to start unless it is root.
+
+One connection exists at a time. A new `connect` disconnects the previous one
+first (`daemon.doConnect`), and tunnel and proxy mode cannot run
+simultaneously.
+
+The TUI also has a standalone fallback (it builds a `vpn.Connection` itself
+when no daemon is reachable). That path exists on Linux in tunnel mode only;
+proxy mode is daemon-only.
+
+## 2. IPC
+
+Clients talk to the daemon over a Unix domain socket (`config.SocketPath()`):
+
+| OS | Socket |
+|---|---|
+| Linux | `/run/pvpn/pvpn.sock` |
+| macOS | `/var/run/pvpn/pvpn.sock` |
+
+`PVPN_SOCKET` overrides the path for `pvpnd`. The daemon sets the socket to
+`root:pvpn`, mode `0660`; if the `pvpn` group does not exist it falls back to
+`0600` (root only) and logs a warning. The same group also gates the config and
+data directories (`0750`) and the shared `config.toml`/`session.enc` (`0660`).
+
+**Wire format** (`internal/ipc/protocol.go`): every message is one JSON object
+terminated by `\n`.
+
+```jsonc
+// client -> daemon
+{"command":"connect","params":{"server":"fastest","protocol":"smart","mode":"proxy"}}
+// daemon -> client (response)
+{"ok":true}
+{"ok":false,"error":"server not found: XX"}
+// daemon -> client (push event, unsolicited)
+{"type":"state-changed","data":{"state":"Connected","server":"DE#905","country":"DE"}}
+```
+
+- **Commands** (`handleCommand`): `status`, `connect`, `disconnect`, `login`,
+  `servers`, `settings`, `logout`.
+- **`connect` params**: `server` (name, country code or `fastest`), `protocol`
+  (`smart` | `wireguard` | `stealth`), `mode` (`tunnel` | `proxy`; empty means
+  the `[connection] mode` config default). `connect` returns as soon as the
+  attempt is started; the outcome arrives as `state-changed` events (a failure
+  is a `state-changed` with `state: "error"`).
+- **`status` data** includes `state`, `server`, `server_ip`, `country`,
+  `protocol`, `mode`, `proxy_socks5`, `proxy_http`, `duration_sec`,
+  `rx_bytes`, `tx_bytes`, and the forwarded port when one exists. `proxy_socks5`
+  and `proxy_http` are the *actually bound* listener addresses and are only set
+  in proxy mode.
+- **Events** pushed to every connected client: `state-changed`, `log`,
+  `stats-update`.
+
+`settings` is how the TUI tells the daemon that `config.toml` changed. The TUI
+edits the shared file directly (it is group-writable); the daemon calls
+`cfg.Reload()` before each connect, so settings such as mode, kill switch and
+NetShield are picked up on the next connect. The kill switch is the one setting
+applied live to an existing tunnel-mode connection.
+
+## 3. Tunnel mode vs proxy mode
+
+Mode is an attribute of a connection: `tunnel` (default) or `proxy`. It is
+chosen per connect with `pvpnctl connect --mode`, falling back to
+`[connection] mode`, which the TUI Settings tab edits. Auto-connect also uses the
+configured mode.
+
+| | Tunnel mode (Linux only today) | Proxy mode (Linux and macOS) |
+|---|---|---|
+| WireGuard runs | In the kernel via netlink/`wgctrl` (WireGuard), or userspace on a TUN with a TLS bind (Stealth) | In userspace in `pvpnd`, on a gVisor netstack: no OS network interface |
+| What the app sees | Every app on the host is routed through `pvpn0` | Only apps configured to use `127.0.0.1:1080` / `:3128` |
+| Host routes | Fwmark policy routing; default traffic into the tunnel table | **Untouched** |
+| Host DNS | Switched to Proton's resolver (or custom DNS) via NetworkManager, systemd-resolved, or `/etc/resolv.conf` | **Untouched.** Names are resolved tunnel-side by the netstack |
+| Kill switch | nftables, optional, on by default | **None** ("n/a in proxy mode") |
+| sysctl hardening | Applied during the connection, reverted afterwards | None |
+| Local Agent (feature negotiation) | Yes (mTLS to `10.2.0.1:65432`) | No: features are requested in the certificate |
+| "Connected" means | Local Agent session established | WireGuard handshake **and** a DNS probe through the tunnel |
+| When the tunnel drops | Kill switch (if on) blocks non-VPN traffic | Proxy requests fail; nothing falls back to direct |
+| Port forwarding | NAT-PMP | Not in M1 (planned, M4) |
+| Needs `nft`, D-Bus/DNS backend | `nft` if the kill switch is on | No |
+
+Both modes share the Proton API layer (`internal/api`: SRP login, server list,
+certificates), protocol selection (`smart` tries WireGuard for 5 s, then falls
+back to Stealth for 15 s), certificate reuse, reconnection with backoff, and
+state/event reporting, all in `internal/vpn/connection.go`.
+
+### What each mode touches on the host
+
+**Tunnel mode (Linux)** creates the `pvpn0` WireGuard interface, adds policy
+rules and a routing table, rewrites DNS through the detected backend, writes the
+`pvpn_killswitch` nftables table (and the pre-boot unit state under
+`/var/lib/pvpn`), and sets a few IPv4 sysctls. All of it is torn down in
+reverse order on disconnect and cleaned up at daemon start/stop.
+
+**Proxy mode** opens two loopback TCP listeners and nothing else. When a proxy
+connection starts, `pvpnd` also **removes any active kill switch and the
+pre-boot kill-switch state** (`clearLeftoverKillSwitch`), because those rules
+would block all of the host's non-proxied traffic and the netstack's own
+handshake. Do not rely on a tunnel-mode kill switch surviving a switch to proxy
+mode.
+
+## 4. Proxy mode internals
+
+Package map: `internal/proxy` (SOCKS5/HTTP servers and the listener
+`Server`), `internal/vpn/netstacktunnel.go` (the netstack WireGuard tunnel),
+`internal/vpn/netstackdialer.go` (adapts the netstack to the proxy's `Dialer`),
+and `Connection.doConnectProxy` in `internal/vpn/connection.go`.
+
+```
+ app ──SOCKS5/HTTP──▶ 127.0.0.1:1080/3128 ──▶ proxy.Server (loopback only)
+                                                   │ DialerProvider() per request
+                                                   ▼
+                                           nsDialer ──▶ gVisor netstack ──▶ wireguard-go ──UDP or TLS──▶ Proton server
+                                           (DialContext / DialUDP / LookupHost)
+                       (nothing proxied ever touches the host network stack)
+```
+
+### Netstack WireGuard tunnel
+
+`netstackTunnel` creates a wireguard-go device on
+`tun/netstack` (a gVisor userspace TCP/IP stack) with the tunnel address
+`10.2.0.2` and DNS `10.2.0.1`, or the configured custom DNS (IPv4 servers only:
+the tunnel is IPv4-only). MTU is 1420 for WireGuard and 1320 for Stealth. Keys,
+peer and endpoint come from the same certificate flow as tunnel mode; Stealth
+replaces only the outer transport (the WireGuard `conn.Bind`), so it works
+unchanged. There is no TUN device and no OS interface, so there is nothing to
+route or clean up on the host.
+
+### The `Dialer` seam
+
+`internal/proxy/dialer.go` defines the only way proxy code reaches the network:
+
+```go
+type Dialer interface {
+    DialContext(ctx context.Context, network, address string) (net.Conn, error)
+    DialUDP() (net.PacketConn, error)
+    LookupHost(ctx context.Context, host string) ([]string, error)
+}
+type DialerProvider func() Dialer // nil while the tunnel is down
+```
+
+The proxy package never imports the VPN code and never calls `net.Dial`; the VPN
+package supplies `nsDialer`, backed by the netstack. This is what guarantees
+proxied traffic cannot leak onto the host network, and it lets the proxy be
+tested against a fake dialer. Handlers call the `DialerProvider` **per
+request**, so a reconnect is picked up automatically and a down tunnel is
+visible immediately.
+
+### SOCKS5 server (`socks5.go`)
+
+- RFC 1928, **no-authentication only** (method `0x00`); other methods are
+  refused with `0xFF`.
+- Commands: `CONNECT` and `UDP ASSOCIATE` (a loopback UDP relay bound to
+  `127.0.0.1`, pinned to the first client address, living as long as the TCP
+  control connection). `BIND` gets reply `0x07` (command not supported).
+- Address types: IPv4 and domain name. **IPv6 destinations get `0x08`** (address
+  type not supported), because the tunnel is IPv4-only. Fragmented UDP
+  datagrams are dropped.
+- Domain names are passed to the tunnel (`DialContext` / `LookupHost`), so they
+  are resolved tunnel-side.
+- A 10 s handshake deadline stops idle clients pinning a goroutine.
+
+### HTTP proxy (`http.go`)
+
+- `CONNECT host:port` tunnelling (default port 443), with any bytes the client
+  pipelined behind the request forwarded to the origin.
+- Plain-HTTP absolute-URI forwarding (`GET http://host/path`, default port 80),
+  keep-alive aware, with hop-by-hop headers stripped and `Expect: 100-continue`
+  terminated at the proxy.
+- No proxy authentication. 90 s idle timeout per request head.
+
+### Listeners (`server.go`)
+
+`proxy.New` validates and binds both listeners, then serves them:
+
+- **Loopback only.** Any address whose host is not loopback (or a hostname that
+  does not resolve exclusively to loopback) is rejected with an error naming the
+  config key: `proxy.socks5_listen must be a loopback address: "0.0.0.0:1080"`.
+- **Address in use** is reported by key: `127.0.0.1:1080 is already in use
+  (proxy.socks5_listen)`.
+- `socks5_listen` is required; an empty `http_listen` disables the HTTP proxy.
+- The server is created once per proxy session and stays bound across tunnel
+  reconnects; it is closed on disconnect or a failed overall connect. The
+  listener is bound **before** any tunnel is built, so a bad or busy address
+  fails the connect immediately.
+
+### "Connected" check and smart fallback
+
+Without the Local Agent, a proxy connection counts as connected only when both
+hold (`waitProxyReady`):
+
+1. WireGuard reports a non-zero last-handshake time, and
+2. a DNS lookup of a fixed name (`proton.me`) through the netstack to the tunnel
+   resolver succeeds.
+
+The DNS probe also drives the first handshake, polled every 250 ms with a 2 s
+per-probe cap. In `smart` mode WireGuard gets 5 s; on failure the daemon requests
+fresh keys and a new certificate and retries with Stealth (15 s), exactly like
+tunnel mode. An explicit `--protocol` uses a 15 s window.
+
+### Fail-closed behaviour
+
+If the tunnel is down or reconnecting, the `DialerProvider` returns nil and:
+
+| Client | Result |
+|---|---|
+| SOCKS5 | Reply `0x01` (general failure) |
+| HTTP proxy | `502 Bad Gateway` |
+
+There is no fallback to a direct connection. Reconnection reuses the normal
+`monitorConnection`/`doReconnect` machinery (exponential backoff, certificate
+rate-limit handling) with the same connected-check; the listeners remain bound
+meanwhile. Features requested through the certificate (NetShield, VPN
+Accelerator, Moderate NAT, port-forwarding flag) are honoured; the Local Agent,
+and therefore live feature negotiation, is not used in proxy mode.
+
+## 5. Platform layer
+
+OS-specific behaviour sits behind small interfaces and build-tagged files
+(`*_linux.go`, `*_darwin.go`) in `internal/vpn`, `internal/config`,
+`internal/daemon` and `internal/api`. `vpn.Connection` keeps the orchestration
+and talks to `Tunnel`, `Router`, `KillSwitch`, `network.DNSBackend`, and the
+daemon's network/sleep monitors only through those seams. `internal/platform`
+defines `ErrUnsupported`, returned by darwin stubs for behaviour not implemented
+yet.
+
+| Concern | Linux | macOS (M1) |
+|---|---|---|
+| Config dir | `/etc/pvpn` | `/Library/Application Support/pvpn` |
+| Data dir (`session.enc`, `servers.json`, kill switch state) | `/var/lib/pvpn` | `/Library/Application Support/pvpn` |
+| IPC socket | `/run/pvpn/pvpn.sock` | `/var/run/pvpn/pvpn.sock` |
+| Service | systemd `pvpnd.service` | launchd `com.pvpn.pvpnd` (`/Library/LaunchDaemons/com.pvpn.pvpnd.plist`) |
+| Logs | journald | `/Library/Logs/pvpn/pvpnd.log` |
+| Session-key source | `/etc/machine-id` | `kern.uuid` sysctl (`unix.Sysctl`, no cgo) |
+| Default-route detection (gates connect and reconnect) | netlink | `PF_ROUTE` routing-table dump (`golang.org/x/net/route`): an up IPv4 default route with a gateway |
+| Tunnel (tunnel mode) | kernel WireGuard / Stealth on TUN | **Stub** (`ErrUnsupported`), M2 |
+| Router | fwmark policy routing | **Stub**, M2 |
+| Kill switch | nftables + systemd pre-boot unit | **Stub**, M2 |
+| DNS backend | NetworkManager / systemd-resolved / `/etc/resolv.conf` | Not used in proxy mode; `scutil` backend is M2 |
+| sysctl hardening | `arp_ignore`, `arp_announce`, `rp_filter` | no-op |
+| `ForceCleanup` at daemon start/stop | removes leftover interface, rules, DNS, nft table | no-op (nothing to clean in proxy mode) |
+| Network-change and wake events | netlink + logind | **No-op monitors** (M2); reconnects rely on the connection's own monitor |
+| Proxy mode | yes | yes |
+
+### macOS specifics
+
+- `pvpnd` runs as a root LaunchDaemon (`RunAtLoad`, `KeepAlive` restarting it
+  after a non-successful exit), with stdout/stderr going to
+  `/Library/Logs/pvpn/pvpnd.log` and `HOME=/var/root`.
+- The session store is encrypted with a key derived from `kern.uuid`, which is
+  stable across reboots and readable without root, the macOS counterpart of
+  `/etc/machine-id`.
+- Default-route detection is a read of the kernel routing table; no traffic is
+  sent. The daemon waits (up to 90 s) for a default route before requesting a
+  certificate, which handles the window right after wake.
+- Because the tunnel, router and kill switch are stubs, a **tunnel-mode connect
+  on macOS fails** with a `not supported on this platform` error. The config
+  default is still `mode = "tunnel"`, so macOS users must select proxy mode
+  (`--mode proxy` or `[connection] mode = "proxy"`).
+- Network-change and wake monitors are no-ops until M2, so nothing nudges the
+  connection the moment the network changes or the Mac wakes. A macOS proxy
+  session recovers through the connection's own health monitor, which checks
+  the WireGuard handshake every 10 s and reconnects once it has been stale
+  (older than 3 minutes) for three consecutive checks, so recovery after sleep
+  or a Wi-Fi switch can take a few minutes. Proxied requests fail in the
+  meantime.
+
+## 6. Security model
+
+### Tunnel mode (Linux)
+
+- **Kill switch (nftables).** The `pvpn_killswitch` table drops all non-VPN
+  traffic while the kill switch is enabled (the default). It is installed before
+  the handshake so the connect itself is shielded, and allows only loopback, the
+  tunnel interface, the Proton server, pre-resolved Proton API IPs (so a
+  reconnect needs no DNS egress), RFC 1918 LAN ranges and DHCP. A second chain
+  covers forwarded traffic from containers and VMs. It is
+  re-verified after connect (`VerifyKillSwitch`): if the kernel state disagrees
+  with the daemon's intent, the connection is torn down and the connect fails
+  rather than leaving you unprotected. A persisted state file plus
+  `pvpn-preboot-killswitch.service` reinstates the rules at boot before the
+  network comes up.
+- **Routing.** Fwmark-based policy routing sends all unmarked (application)
+  traffic to a table whose default route is the tunnel, so it never consults the
+  main table. This is the mitigation for TunnelVision-class attacks.
+- **DNS.** DNS is switched to Proton's resolver (or your custom DNS) through the
+  detected backend and restored on disconnect. Custom DNS bypasses NetShield.
+- **IPv6.** Proton tunnels are IPv4-only, so unmarked IPv6 is routed into the
+  VPN table and blackholed instead of leaking over the main table's IPv6 route.
+- **ARP/LAN hardening.** `arp_ignore=2`, `arp_announce=2`, `rp_filter=1` are set
+  for the duration of the connection and reverted from saved values on teardown.
+- **IPC.** The socket and shared files are `root:pvpn` `0660`; only members of
+  the `pvpn` group can drive the daemon.
+
+### Proxy mode (both OSes)
+
+Proxy mode is a different trade-off. It deliberately changes nothing on the
+host, which makes it safe to run alongside anything but also means it offers
+**per-app, not per-device, protection**:
+
+- **No host kill switch.** If an app is not configured to use the proxy, or the
+  proxy is not running, that app talks directly to the internet. Proxy mode does
+  not and cannot block it. (Status shows `Kill switch: n/a (proxy mode)`.)
+- **Fail-closed per request.** For apps that *are* pointed at the proxy, a down
+  tunnel yields a SOCKS5 general failure or an HTTP 502, never a direct
+  connection.
+- **DNS leaks are the client's responsibility.** The proxy resolves names
+  tunnel-side only if the client sends the hostname. `socks5h://` does; plain
+  `socks5://` makes the client resolve locally and leaks the lookup to the host
+  resolver. Use `socks5h://` (and an HTTP proxy for HTTP clients that send the
+  hostname in `CONNECT`).
+- **Loopback only, no auth.** Listeners are restricted to loopback, but they
+  have no authentication, so any local process (any local user) that can reach
+  the port can use your VPN.
+- **IPv6.** The tunnel is IPv4-only; SOCKS5 IPv6 destinations are refused.
+- **Daemon privilege.** `pvpnd` still runs as root in proxy mode, because it
+  owns the root-only session store and the IPC socket.
