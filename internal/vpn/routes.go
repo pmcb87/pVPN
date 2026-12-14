@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 import (
@@ -352,6 +354,7 @@ func (rm *RouteManager) RefreshLAN() {
 	}
 	link, err := netlink.LinkByName(rm.ifName)
 	if err != nil {
+		log.Printf("routes: refresh LAN: resolve %q: %v", rm.ifName, err)
 		return
 	}
 	snapshotLANRoutes(link.Attrs().Index)

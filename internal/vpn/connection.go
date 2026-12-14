@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os/exec"
 	"sync"
 	"time"
 
@@ -65,10 +64,10 @@ type Connection struct {
 	client     *api.Client
 	dnsBackend network.DNSBackend
 
-	wg         *WireGuardManager
-	stealthMgr *stealth.StealthManager
-	routes     *RouteManager
-	ks         *linuxKillSwitch
+	wg         Tunnel
+	stealthMgr Tunnel
+	routes     Router
+	ks         KillSwitch
 	la         *LocalAgent
 	portFwd    *PortForwarder
 	sysctl     *sysctlHardener // F-10: ARP/LAN leak defenses
@@ -275,7 +274,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 	// toggled off without a reconnect, or daemon crashed mid-flow),
 	// we tear it down here so the handshake can go through.
 	if enableKillSwitch {
-		ks, err := NewKillSwitch()
+		ks, err := newKillSwitch()
 		if err != nil {
 			return fmt.Errorf("create kill switch: %w", err)
 		}
@@ -308,11 +307,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		c.ks = ks
 		c.mu.Unlock()
 	} else {
-		// Kill switch not requested but preboot table may still exist.
-		// Tear it down so the handshake can dial out. Matches the
-		// cleanup path in ClearPrebootKillSwitch.
-		exec.Command("nft", "delete", "table", "inet", tableName).Run()
-		_ = ClearPrebootKillSwitch()
+		clearLeftoverKillSwitch()
 	}
 
 	// Step 0.5: Apply sysctl hardening (F-10). This closes the ARP/LAN
@@ -339,48 +334,51 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 			stealthPort = clientCfg.DefaultPorts.WireGuard.TCP[0]
 		}
 
-		sm := stealth.NewStealthManager()
-		sm.OnLog = c.onLog
-		sCfg := &stealth.StealthConfig{
+		tun, err := newTunnel("stealth", c.onLog)
+		if err != nil {
+			return err
+		}
+		tcfg := &TunnelConfig{
 			PrivateKey: kp.WireGuardPrivateKey,
 			PublicKey:  ps.X25519PublicKey,
 			ServerIP:   ps.EntryIP,
 			Port:       stealthPort,
 			Address:    DefaultVPNAddress,
+			Protocol:   "stealth",
 		}
-		if err := sm.Up(sCfg); err != nil {
+		if err := tun.Up(tcfg); err != nil {
 			return fmt.Errorf("bring up stealth tunnel: %w", err)
 		}
 		c.mu.Lock()
-		c.stealthMgr = sm
+		c.stealthMgr = tun
 		c.mu.Unlock()
-		tunnelName = sm.InterfaceName()
-		tunnelIfIndex = sm.IfIndex()
+		tunnelName = tun.InterfaceName()
+		tunnelIfIndex = tun.IfIndex()
 	} else {
-		wg, err := NewWireGuardManager()
+		tun, err := newTunnel("wireguard", c.onLog)
 		if err != nil {
-			return fmt.Errorf("create wireguard manager: %w", err)
+			return err
 		}
-		wgCfg := &WireGuardConfig{
+		tcfg := &TunnelConfig{
 			PrivateKey: kp.WireGuardPrivateKey,
 			PublicKey:  ps.X25519PublicKey,
 			Endpoint:   fmt.Sprintf("%s:51820", ps.EntryIP),
 			Address:    DefaultVPNAddress,
+			Protocol:   "wireguard",
 		}
-		if err := wg.Up(wgCfg); err != nil {
-			wg.Close()
+		if err := tun.Up(tcfg); err != nil {
+			tun.Close()
 			return fmt.Errorf("bring up wireguard: %w", err)
 		}
 		c.mu.Lock()
-		c.wg = wg
+		c.wg = tun
 		c.mu.Unlock()
-		tunnelName = wg.InterfaceName()
-		tunnelIfIndex = wg.IfIndex()
+		tunnelName = tun.InterfaceName()
+		tunnelIfIndex = tun.IfIndex()
 	}
 
 	// Step 2: Set up fwmark-based policy routing
-	routes := NewRouteManager()
-	routes.SetOnLog(c.onLog)
+	routes := newRouter(c.onLog)
 	if err := routes.Up(tunnelName, serverIP); err != nil {
 		return fmt.Errorf("setup routes: %w", err)
 	}
@@ -528,7 +526,7 @@ func (c *Connection) SetKillSwitch(enable bool) error {
 		if serverIP == nil {
 			return fmt.Errorf("no active connection")
 		}
-		ks, err := NewKillSwitch()
+		ks, err := newKillSwitch()
 		if err != nil {
 			return err
 		}
@@ -1003,11 +1001,7 @@ func (c *Connection) Stats() (*PeerStats, error) {
 	c.mu.RUnlock()
 
 	if sm != nil {
-		rx, tx, hs, err := sm.Stats()
-		if err != nil {
-			return nil, err
-		}
-		return &PeerStats{RxBytes: rx, TxBytes: tx, LastHandshake: hs}, nil
+		return sm.Stats()
 	}
 	if wg != nil {
 		return wg.Stats()

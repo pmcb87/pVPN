@@ -1,3 +1,5 @@
+//go:build linux
+
 package vpn
 
 import (
@@ -150,11 +152,6 @@ func (m *WireGuardManager) IfIndex() int {
 
 // InterfaceName returns the tunnel interface name.
 func (m *WireGuardManager) InterfaceName() string { return InterfaceName }
-
-// Link returns the netlink.Link for the WireGuard interface.
-func (m *WireGuardManager) Link() netlink.Link {
-	return m.link
-}
 
 // Stats returns the current WireGuard peer stats (rx/tx bytes, last handshake).
 func (m *WireGuardManager) Stats() (*PeerStats, error) {

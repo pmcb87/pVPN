@@ -138,11 +138,6 @@ func (m *StealthManager) IfIndex() int {
 // InterfaceName returns the TUN interface name.
 func (m *StealthManager) InterfaceName() string { return InterfaceName }
 
-// Link returns the netlink.Link for the TUN interface.
-func (m *StealthManager) Link() netlink.Link {
-	return m.link
-}
-
 // Stats returns WireGuard peer stats. For stealth, we read from wireguard-go's IPC.
 func (m *StealthManager) Stats() (rxBytes, txBytes int64, lastHandshake time.Time, err error) {
 	if m.wgDev == nil {
