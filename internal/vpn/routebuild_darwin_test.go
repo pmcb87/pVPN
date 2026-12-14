@@ -46,6 +46,19 @@ func TestV6RejectMsg_HasRejectFlag(t *testing.T) {
 	if m.Flags&unix.RTF_REJECT == 0 {
 		t.Fatalf("flags missing RTF_REJECT: %x", m.Flags)
 	}
+	// macOS rejects a reject route with no gateway (EINVAL), which broke the
+	// full-tunnel bring-up in the field. The route must carry a gateway
+	// (::1 loopback) with RTF_GATEWAY — see v6RejectMsg.
+	if m.Flags&unix.RTF_GATEWAY == 0 {
+		t.Fatalf("flags missing RTF_GATEWAY (kernel needs a gateway on reject routes): %x", m.Flags)
+	}
+	gw, ok := m.Addrs[unix.RTAX_GATEWAY].(*route.Inet6Addr)
+	if !ok {
+		t.Fatal("v6 reject route has no IPv6 gateway (macOS add fails with EINVAL)")
+	}
+	if net.IP(gw.IP[:]).String() != "::1" {
+		t.Fatalf("v6 reject gateway = %s, want ::1", net.IP(gw.IP[:]))
+	}
 	if _, ok := m.Addrs[unix.RTAX_DST].(*route.Inet6Addr); !ok {
 		t.Fatal("v6 dst not Inet6Addr")
 	}

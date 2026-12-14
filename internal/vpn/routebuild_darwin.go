@@ -66,14 +66,21 @@ func ifaceRouteMsg(rtmType int, dst net.IP, mask net.IPMask, ifIndex int) *route
 // v6RejectMsg builds an IPv6 reject route for dst/mask so no IPv6 leaves
 // outside the tunnel (the tunnel is v4-only; spec §8.2 step 4). ::/1 and
 // 8000::/1 cover the whole v6 space at a longer prefix than ::/0.
+//
+// The gateway is the IPv6 loopback (::1) with RTF_GATEWAY|RTF_REJECT — the
+// standard BSD blackhole-via-reject form. macOS rejects a reject route that
+// carries no gateway with EINVAL ("invalid argument"), which is what broke
+// the full-tunnel bring-up in the field; the ::1 gateway is never actually
+// used because RTF_REJECT makes the kernel drop matching packets.
 func v6RejectMsg(rtmType int, dst net.IP, mask net.IPMask) *route.RouteMessage {
 	addrs := make([]route.Addr, unix.RTAX_MAX)
 	addrs[unix.RTAX_DST] = &route.Inet6Addr{IP: to16(dst)}
+	addrs[unix.RTAX_GATEWAY] = &route.Inet6Addr{IP: to16(net.IPv6loopback)}
 	addrs[unix.RTAX_NETMASK] = &route.Inet6Addr{IP: to16(net.IP(mask))}
 	return &route.RouteMessage{
 		Version: unix.RTM_VERSION,
 		Type:    rtmType,
-		Flags:   unix.RTF_UP | unix.RTF_REJECT | unix.RTF_STATIC,
+		Flags:   unix.RTF_UP | unix.RTF_REJECT | unix.RTF_STATIC | unix.RTF_GATEWAY,
 		Seq:     1,
 		Addrs:   addrs,
 	}
