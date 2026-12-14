@@ -36,6 +36,28 @@ func TestBuildPFRules_OmitsTunnelWhenUnknown(t *testing.T) {
 	}
 }
 
+func TestBuildPFRules_NilServerIP(t *testing.T) {
+	// The daemon-start re-apply (reapplyks_darwin.go) passes a nil serverIP
+	// because the server is unknown until the next connect. serverIP.To4()
+	// on a nil net.IP returns nil, so the server pass line is simply omitted
+	// — the ruleset must still render (loopback + API IPs + terminal block)
+	// rather than panic.
+	ips := []net.IP{net.ParseIP("185.159.159.148")}
+	r := buildPFRules(nil, ips, "")
+	if strings.Contains(r, "pass out quick inet from any to <nil>") {
+		t.Errorf("nil serverIP must not render a <nil> pass line:\n%s", r)
+	}
+	if !strings.Contains(r, "pass out quick on lo0 all") {
+		t.Errorf("ruleset should still render with a nil serverIP:\n%s", r)
+	}
+	if !strings.Contains(r, "to 185.159.159.148") {
+		t.Errorf("pinned API IP pass should still render with a nil serverIP:\n%s", r)
+	}
+	if !strings.Contains(r, "block drop out quick all") {
+		t.Errorf("terminal block should still render with a nil serverIP:\n%s", r)
+	}
+}
+
 func TestBuildPFRules_AllowsAPIIPs(t *testing.T) {
 	ips := []net.IP{net.ParseIP("185.159.159.148"), net.ParseIP("185.159.158.10")}
 	r := buildPFRules(net.ParseIP("1.2.3.4"), ips, "utun4")

@@ -144,6 +144,10 @@ func (d *Daemon) Run(socketPath string) error {
 	// Clean up any stale VPN state from a previous daemon instance
 	vpn.ForceCleanup()
 
+	// Re-apply a persisted kill switch (macOS boot marker). No-op on Linux,
+	// where the systemd preboot unit owns boot-time re-apply.
+	vpn.ReapplyKillSwitchIfPersisted()
+
 	// Monitor system suspend/resume to trigger VPN reconnection on wake
 	d.sleepMon = newSleepMonitor(d.onSystemWake)
 
