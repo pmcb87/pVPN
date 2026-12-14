@@ -31,6 +31,18 @@ func main() {
 		return
 	}
 
+	// Parse and validate connect arguments before dialing so a bad flag
+	// is reported even when pvpnd isn't running.
+	var connOpts connectOpts
+	if os.Args[1] == "connect" {
+		var perr error
+		connOpts, perr = parseConnectArgs(os.Args[2:])
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, perr)
+			os.Exit(1)
+		}
+	}
+
 	client, err := ipc.Dial()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Cannot connect to pvpnd: %v\n", err)
@@ -43,7 +55,7 @@ func main() {
 	case "status":
 		cmdStatus(client)
 	case "connect":
-		cmdConnect(client)
+		cmdConnect(client, connOpts)
 	case "disconnect":
 		cmdDisconnect(client)
 	case "servers":
@@ -71,6 +83,7 @@ func usage() {
 	fmt.Println()
 	fmt.Println("Options:")
 	fmt.Println("  --protocol <p>          Protocol: smart, wireguard, stealth")
+	fmt.Println("  --mode <m>              Connection mode: tunnel, proxy (default: from config)")
 	fmt.Println("  --format waybar         Output status in waybar JSON format")
 	fmt.Println("  -v, --version           Print version and exit")
 	fmt.Println("  -h, --help              Show this help message")
@@ -98,9 +111,24 @@ func cmdStatus(client *ipc.Client) {
 		fmt.Printf("Country:  %s\n", status.Country)
 		fmt.Printf("IP:       %s\n", status.ServerIP)
 		fmt.Printf("Protocol: %s\n", status.Protocol)
+		mode := status.Mode
+		if mode == "" {
+			mode = "tunnel" // older daemons omit the mode
+		}
+		fmt.Printf("Mode:     %s\n", mode)
 		fmt.Printf("Duration: %s\n", formatDuration(status.Duration))
 		fmt.Printf("Upload:   %s\n", formatBytes(status.TxBytes))
 		fmt.Printf("Download: %s\n", formatBytes(status.RxBytes))
+		if status.Mode == "proxy" {
+			fmt.Println()
+			fmt.Println("Proxy:")
+			fmt.Printf("  SOCKS5: %s\n", status.ProxySOCKS5)
+			if status.ProxyHTTP != "" {
+				fmt.Printf("  HTTP:   %s\n", status.ProxyHTTP)
+			}
+			fmt.Printf("  Use socks5h://%s (DNS resolved through the tunnel)\n", status.ProxySOCKS5)
+			fmt.Println("  Kill switch: n/a (proxy mode)")
+		}
 	case "Connecting", "Reconnecting":
 		fmt.Printf("Status: %s...\n", status.State)
 		if status.Server != "" {
@@ -143,27 +171,45 @@ func outputWaybar(status *ipc.StatusData) {
 	fmt.Println(string(data))
 }
 
-func cmdConnect(client *ipc.Client) {
-	server := "fastest"
-	protocol := ""
+// connectOpts holds the parsed arguments of the connect command.
+type connectOpts struct {
+	server   string
+	protocol string
+	mode     string // "", "tunnel" or "proxy"; "" means use the daemon's config default
+}
 
-	args := os.Args[2:]
+// parseConnectArgs parses the arguments following "connect".
+func parseConnectArgs(args []string) (connectOpts, error) {
+	opts := connectOpts{server: "fastest"}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--protocol":
 			if i+1 < len(args) {
-				protocol = args[i+1]
+				opts.protocol = args[i+1]
 				i++
 			}
+		case "--mode":
+			v := ""
+			if i+1 < len(args) {
+				v = args[i+1]
+				i++
+			}
+			if v != "proxy" && v != "tunnel" {
+				return opts, fmt.Errorf("invalid --mode %q (want tunnel or proxy)", v)
+			}
+			opts.mode = v
 		default:
 			if !strings.HasPrefix(args[i], "-") {
-				server = args[i]
+				opts.server = args[i]
 			}
 		}
 	}
+	return opts, nil
+}
 
-	fmt.Printf("Connecting to %s...\n", server)
-	if err := client.Connect(server, protocol, ""); err != nil {
+func cmdConnect(client *ipc.Client, opts connectOpts) {
+	fmt.Printf("Connecting to %s...\n", opts.server)
+	if err := client.Connect(opts.server, opts.protocol, opts.mode); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
