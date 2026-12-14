@@ -44,24 +44,12 @@ const (
 	e2eDNSPort     = 53
 
 	e2eDomain = "echo.test" // resolved tunnel-side to e2eServerAddr
+
+	// settleDelay lets gVisor finish its asynchronous TCP teardown before the
+	// netstack devices are closed (see the teardown comment in newE2EHarness).
+	// Teardown over the in-memory binds takes microseconds; this is generous.
+	settleDelay = 300 * time.Millisecond
 )
-
-// udpAssocDialer is nsDialer with one correction: DialUDP binds the tunnel
-// UDP socket to the tunnel's own address instead of the unspecified address.
-// The shipped nsDialer.DialUDP binds to 0.0.0.0, which gVisor's netstack
-// rejects for an unconnected WriteTo ("no route to host"), because it uses the
-// bound 0.0.0.0 as the route-lookup source. DialContext and LookupHost are the
-// real nsDialer methods (promoted from the embedded value).
-type udpAssocDialer struct {
-	nsDialer
-	localIP netip.Addr
-}
-
-func (d udpAssocDialer) DialUDP() (net.PacketConn, error) {
-	return d.n.ListenUDPAddrPort(netip.AddrPortFrom(d.localIP, 0))
-}
-
-var _ proxy.Dialer = udpAssocDialer{}
 
 // e2eHarness holds the live tunnel + proxy under test.
 type e2eHarness struct {
@@ -105,6 +93,23 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 	// traffic flows either way. See conn/bindtest/bindtest.go.
 	binds := bindtest.NewChannelBinds()
 
+	// Keepalive is configured AFTER both devices are up, and only on the
+	// client. wireguard-go's IpcSet sends an immediate handshake initiation
+	// when persistent-keepalive transitions on (device/uapi.go SendKeepalive
+	// on pkaOn). Setting it on both sides, before both are up, makes both ends
+	// initiate at once — a handshake collision whose recovery waits out the 5s
+	// rekey timeout, which was intermittently slower than the readiness
+	// deadline. One initiator, with both ends already up, handshakes cleanly;
+	// the server learns the client endpoint by roaming on the first packet.
+	clientCfg := fmt.Sprintf(
+		"private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:1\nallowed_ip=0.0.0.0/0\n",
+		hex.EncodeToString(clientPriv[:]), hex.EncodeToString(serverPub[:]),
+	)
+	serverCfg := fmt.Sprintf(
+		"private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:2\nallowed_ip=10.2.0.2/32\n",
+		hex.EncodeToString(serverPriv[:]), hex.EncodeToString(clientPub[:]),
+	)
+
 	// Client netstack: address 10.2.0.2, DNS 10.2.0.1 (reached through the
 	// tunnel). IPv4-only, so LookupContextHost issues only A queries.
 	ctun, cnet, err := netstack.CreateNetTUN([]netip.Addr{clientIP}, []netip.Addr{serverIP}, e2eMTU)
@@ -112,10 +117,6 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 		t.Fatalf("create client netstack: %v", err)
 	}
 	cdev := device.NewDevice(ctun, binds[0], device.NewLogger(device.LogLevelError, "wg-client: "))
-	clientCfg := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:1\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=1\n",
-		hex.EncodeToString(clientPriv[:]), hex.EncodeToString(serverPub[:]),
-	)
 	if err := cdev.IpcSet(clientCfg); err != nil {
 		cdev.Close()
 		t.Fatalf("configure client device: %v", err)
@@ -132,10 +133,6 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 		t.Fatalf("create server netstack: %v", err)
 	}
 	sdev := device.NewDevice(stun, binds[1], device.NewLogger(device.LogLevelError, "wg-server: "))
-	serverCfg := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:2\nallowed_ip=10.2.0.2/32\npersistent_keepalive_interval=1\n",
-		hex.EncodeToString(serverPriv[:]), hex.EncodeToString(clientPub[:]),
-	)
 	if err := sdev.IpcSet(serverCfg); err != nil {
 		cdev.Close()
 		sdev.Close()
@@ -145,6 +142,14 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 		cdev.Close()
 		sdev.Close()
 		t.Fatalf("bring up server device: %v", err)
+	}
+
+	// Both ends are up: turn on keepalive for the client peer (server), which
+	// fires a single clean handshake initiation client -> server.
+	if err := cdev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", hex.EncodeToString(serverPub[:]))); err != nil {
+		cdev.Close()
+		sdev.Close()
+		t.Fatalf("enable client keepalive: %v", err)
 	}
 
 	// Server-side fake services, all listening on the server netstack.
@@ -185,8 +190,9 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 	}
 	go func() { _ = httpSrv.Serve(httpLn) }()
 
-	// The proxy under test, dialing through the client netstack.
-	dp := func() proxy.Dialer { return nsDialer{n: cnet} }
+	// The proxy under test, dialing through the client netstack via the real
+	// production nsDialer (bound to the tunnel's own IPv4 address).
+	dp := func() proxy.Dialer { return nsDialer{n: cnet, localV4: clientIP} }
 	srv, err := proxy.New(proxy.Config{SOCKS5Listen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0"}, dp, nil)
 	if err != nil {
 		cdev.Close()
@@ -196,11 +202,27 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 	socks5Addr, httpAddr := srv.Addrs()
 
 	t.Cleanup(func() {
+		// Stop all traffic sources first: the proxy (Close waits for its
+		// handler goroutines, which close both the client- and server-side
+		// conns), the HTTP server, and the server-side listeners/packet conns.
 		_ = srv.Close()
 		_ = httpSrv.Close()
 		_ = tcpLn.Close()
 		_ = udpEcho.Close()
 		_ = dnsConn.Close()
+
+		// Closing those conns only *initiates* TCP teardown; gVisor finishes
+		// the FIN/ACK exchange asynchronously on its own goroutines. The pinned
+		// netstack's netTun.Close (RemoveNIC + close(incomingPacket)) is not
+		// synchronized against a concurrent WriteNotify from such a goroutine,
+		// so closing a device while its stack still has in-flight packets is a
+		// data race (tun/netstack/tun.go). There is no exported stack.Wait, so
+		// let both stacks fall idle before closing the devices. Over the
+		// in-memory bindtest binds the exchange completes in microseconds and
+		// nothing is dropped (so there are no retransmits to reopen activity);
+		// a short bounded settle leaves gVisor with no pending writes, making
+		// the close race-free.
+		time.Sleep(settleDelay)
 		closeDeviceWithTimeout(t, cdev)
 		closeDeviceWithTimeout(t, sdev)
 	})
@@ -217,7 +239,7 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 // daemon uses (waitProxyReady), with a real handshake reader and DNS probe.
 func (h *e2eHarness) waitReady(t *testing.T) {
 	t.Helper()
-	err := waitProxyReady(context.Background(), 10*time.Second,
+	err := waitProxyReady(context.Background(), 15*time.Second,
 		func() (time.Time, error) { return lastHandshakeTime(h.cdev) },
 		func(pctx context.Context) error {
 			_, e := h.cnet.LookupContextHost(pctx, e2eDomain)
@@ -396,30 +418,14 @@ func TestProxyEndToEndOverBindtestTunnel(t *testing.T) {
 	})
 
 	// 4. SOCKS5 UDP ASSOCIATE (hand-rolled per RFC 1928; x/net/proxy has no
-	//    UDP support) to the tunnel-side UDP echo. This drives the proxy's real
-	//    UDP relay (handleUDPAssociate + up/downstream) and proves datagrams
-	//    round-trip through the WireGuard tunnel.
-	//
-	//    It uses a dedicated proxy server backed by udpAssocDialer rather than
-	//    the shared nsDialer server: the shipped nsDialer.DialUDP binds its
-	//    tunnel socket to the unspecified address (0.0.0.0), which gVisor's
-	//    netstack cannot route an unconnected WriteTo from (it uses 0.0.0.0 as
-	//    the source in the route lookup, which fails with "no route to host").
-	//    udpAssocDialer is nsDialer in every respect except that it binds the
-	//    UDP socket to the tunnel's own address — the correct fix — so this
-	//    exercises the relay end to end. See the report accompanying this test:
-	//    nsDialer.DialUDP should bind to the tunnel address, not 0.0.0.0.
+	//    UDP support) to the tunnel-side UDP echo, through the shared proxy
+	//    backed by the real nsDialer. This drives the proxy's real UDP relay
+	//    (handleUDPAssociate + up/downstream) and proves datagrams round-trip
+	//    through the WireGuard tunnel. It is the regression guard for the
+	//    nsDialer.DialUDP source-binding bug (binding to 0.0.0.0 made every
+	//    unconnected WriteTo fail with "no route to host" on gVisor's netstack).
 	t.Run("SOCKS5UDPAssociate", func(t *testing.T) {
-		dp := func() proxy.Dialer {
-			return udpAssocDialer{nsDialer: nsDialer{n: h.cnet}, localIP: netip.MustParseAddr(e2eClientAddr)}
-		}
-		udpSrv, err := proxy.New(proxy.Config{SOCKS5Listen: "127.0.0.1:0"}, dp, nil)
-		if err != nil {
-			t.Fatalf("proxy.New (udp): %v", err)
-		}
-		t.Cleanup(func() { _ = udpSrv.Close() })
-		udpSocks5Addr, _ := udpSrv.Addrs()
-		testUDPAssociate(t, udpSocks5Addr)
+		testUDPAssociate(t, h.socks5Addr)
 	})
 
 	// 5. HTTP proxy forwarding (absolute-URI GET) to a tunnel-side HTTP server,

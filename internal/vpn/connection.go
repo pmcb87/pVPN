@@ -224,11 +224,17 @@ func (c *Connection) ProxyAddrs() (socks5, http string) {
 // proxy requests fail cleanly (SOCKS5 0x01 / HTTP 502) and resume once the new
 // tunnel is up. The method value c.proxyDialerProvider is a proxy.DialerProvider.
 func (c *Connection) proxyDialerProvider() proxy.Dialer {
-	n := c.currentNet()
+	c.mu.RLock()
+	tun := c.proxyTun
+	c.mu.RUnlock()
+	if tun == nil {
+		return nil
+	}
+	n := tun.Net()
 	if n == nil {
 		return nil
 	}
-	return nsDialer{n: n}
+	return nsDialer{n: n, localV4: tun.LocalV4()}
 }
 
 // Connect establishes a VPN connection to the given server.

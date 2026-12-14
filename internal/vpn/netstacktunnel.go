@@ -25,11 +25,12 @@ const (
 // netstackTunnel is a Tunnel backed by wireguard-go running on a gVisor
 // netstack. There is no OS network interface; callers dial through Net().
 type netstackTunnel struct {
-	tunDev tun.Device
-	wgDev  *device.Device
-	net    *netstack.Net
-	bind   conn.Bind
-	onLog  func(string)
+	tunDev  tun.Device
+	wgDev   *device.Device
+	net     *netstack.Net
+	bind    conn.Bind
+	localV4 netip.Addr // tunnel's own IPv4 address (10.2.0.2), for source binding
+	onLog   func(string)
 }
 
 var _ Tunnel = (*netstackTunnel)(nil)
@@ -102,7 +103,7 @@ func (t *netstackTunnel) Up(cfg *TunnelConfig) error {
 
 	wgDev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelError, "wg-proxy: "))
 
-	t.tunDev, t.wgDev, t.net, t.bind = tunDev, wgDev, netDev, bind
+	t.tunDev, t.wgDev, t.net, t.bind, t.localV4 = tunDev, wgDev, netDev, bind, local
 
 	if err := wgDev.IpcSet(uapi); err != nil {
 		_ = t.cleanup()
@@ -118,6 +119,11 @@ func (t *netstackTunnel) Up(cfg *TunnelConfig) error {
 
 // Net returns the netstack handle to dial through (nil before Up).
 func (t *netstackTunnel) Net() *netstack.Net { return t.net }
+
+// LocalV4 returns the tunnel's own IPv4 address (zero value before Up). It is
+// used as the source address when binding tunnel-side UDP sockets, so gVisor
+// can resolve a route for an unconnected WriteTo.
+func (t *netstackTunnel) LocalV4() netip.Addr { return t.localV4 }
 
 // Down tears the tunnel down.
 func (t *netstackTunnel) Down() error { return t.cleanup() }
