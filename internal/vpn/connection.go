@@ -68,7 +68,7 @@ type Connection struct {
 	wg         *WireGuardManager
 	stealthMgr *stealth.StealthManager
 	routes     *RouteManager
-	ks         *KillSwitch
+	ks         *linuxKillSwitch
 	la         *LocalAgent
 	portFwd    *PortForwarder
 	sysctl     *sysctlHardener // F-10: ARP/LAN leak defenses

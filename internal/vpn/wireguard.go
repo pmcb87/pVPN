@@ -15,8 +15,6 @@ const (
 	InterfaceName = "pvpn0"
 	// Default WireGuard keepalive interval
 	PersistentKeepalive = 25 * time.Second
-	// Default internal VPN address assigned by Proton
-	DefaultVPNAddress = "10.2.0.2/32"
 	// Firewall mark for WireGuard encapsulated packets and policy routing
 	FWMark = 51820
 	// Custom routing table for VPN traffic
@@ -188,13 +186,6 @@ func (m *WireGuardManager) destroyInterface() error {
 	m.link = nil
 	m.ifIndex = 0
 	return err
-}
-
-// PeerStats holds WireGuard peer statistics.
-type PeerStats struct {
-	RxBytes       int64
-	TxBytes       int64
-	LastHandshake time.Time
 }
 
 // DecodeWGKey decodes a base64-encoded WireGuard key.

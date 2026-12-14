@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/url"
 	"os/exec"
 	"strings"
 )
@@ -14,8 +13,8 @@ const (
 	reconnectSet = "pvpn_reconnect" // named set of pre-resolved Proton API IPs
 )
 
-// KillSwitch manages nftables rules that block all non-VPN traffic.
-type KillSwitch struct {
+// linuxKillSwitch manages nftables rules that block all non-VPN traffic.
+type linuxKillSwitch struct {
 	enabled bool
 	// lastServerIP / lastAPIIPs are retained so Disable can decide whether
 	// to clear the preboot state even when called from a cleanup path that
@@ -25,12 +24,12 @@ type KillSwitch struct {
 }
 
 // NewKillSwitch creates a kill switch manager.
-func NewKillSwitch() (*KillSwitch, error) {
+func NewKillSwitch() (*linuxKillSwitch, error) {
 	// Verify nft is available
 	if _, err := exec.LookPath("nft"); err != nil {
 		return nil, fmt.Errorf("nft not found: %w (is nftables installed?)", err)
 	}
-	return &KillSwitch{}, nil
+	return &linuxKillSwitch{}, nil
 }
 
 // Enable activates the kill switch, allowing only VPN and LAN traffic.
@@ -38,7 +37,7 @@ func NewKillSwitch() (*KillSwitch, error) {
 // they are seeded into the reconnect set so the daemon can reach the API
 // during reconnect without needing DNS (which is tunnel-scoped under the
 // kill switch — see F-1 fix).
-func (ks *KillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
+func (ks *linuxKillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
 	// Remove any existing rules first (idempotent)
 	ks.Disable()
 
@@ -85,7 +84,7 @@ func (ks *KillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
 // full teardown path (normal disconnect with kill switch not preserved).
 // During reconnect, teardown keeps the rules in place and does NOT call
 // Disable, so the preboot state correctly survives a reconnect cycle.
-func (ks *KillSwitch) Disable() error {
+func (ks *linuxKillSwitch) Disable() error {
 	// Delete the table (removes all chains and rules within it)
 	cmd := exec.Command("nft", "delete", "table", "inet", tableName)
 	cmd.CombinedOutput() // Ignore error (table might not exist)
@@ -100,7 +99,7 @@ func (ks *KillSwitch) Disable() error {
 }
 
 // IsEnabled returns whether the kill switch is active.
-func (ks *KillSwitch) IsEnabled() bool {
+func (ks *linuxKillSwitch) IsEnabled() bool {
 	return ks.enabled
 }
 
@@ -139,45 +138,11 @@ func VerifyKillSwitch() error {
 	return nil
 }
 
-// ResolveAPIHosts resolves the host portion of apiBaseURL to its IPv4
-// addresses. Called by the connection layer before Enable so the resolved
-// IPs can be seeded into the kill switch's reconnect set while DNS is
-// still freely available. Returns an error on parse/lookup failure — the
-// caller must decide whether to proceed without an API pinhole.
-func ResolveAPIHosts(apiBaseURL string) ([]net.IP, error) {
-	u, err := url.Parse(apiBaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse API URL: %w", err)
-	}
-	host := u.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("empty host in API URL %q", apiBaseURL)
-	}
-
-	addrs, err := net.LookupHost(host)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", host, err)
-	}
-
-	var ips []net.IP
-	for _, a := range addrs {
-		if ip := net.ParseIP(a); ip != nil {
-			if v4 := ip.To4(); v4 != nil {
-				ips = append(ips, v4)
-			}
-		}
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no IPv4 addresses for %s", host)
-	}
-	return ips, nil
-}
-
 // RefreshAPIIPs adds (or re-adds) the given IPs to the reconnect set while
 // the kill switch is live. Used to refresh pinned API endpoints after a
 // successful connect, when the tunnel DNS is available and can return the
 // current set of Proton API IPs. Safe to call with an empty slice.
-func (ks *KillSwitch) RefreshAPIIPs(ips []net.IP) error {
+func (ks *linuxKillSwitch) RefreshAPIIPs(ips []net.IP) error {
 	if !ks.enabled {
 		return nil
 	}
