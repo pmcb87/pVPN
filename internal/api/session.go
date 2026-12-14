@@ -28,7 +28,7 @@ type SessionStore struct {
 }
 
 // NewSessionStore creates a session store at the given path.
-// The encryption key is derived from /etc/machine-id using Argon2id.
+// The encryption key is derived from the machine identity (see machineID) using Argon2id.
 func NewSessionStore(path string) (*SessionStore, error) {
 	key, err := deriveKey()
 	if err != nil {
@@ -119,17 +119,17 @@ func (s *SessionStore) Exists() bool {
 	return err == nil
 }
 
-// deriveKey derives a 32-byte encryption key from /etc/machine-id using Argon2id.
+// deriveKey derives a 32-byte encryption key from the machine identity (see machineID) using Argon2id.
 func deriveKey() ([]byte, error) {
-	machineID, err := os.ReadFile("/etc/machine-id")
+	mid, err := machineID()
 	if err != nil {
-		return nil, fmt.Errorf("read /etc/machine-id: %w (is this a Linux system?)", err)
+		return nil, err
 	}
 
 	// Use a fixed salt derived from the application name.
 	// This is fine because machine-id already has high entropy.
 	salt := []byte("pvpn-session-encryption-v1")
 
-	key := argon2.IDKey(machineID, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := argon2.IDKey(mid, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return key, nil
 }
