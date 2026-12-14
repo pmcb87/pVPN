@@ -103,16 +103,16 @@ func TestInitRetry_BacksOffExponentially(t *testing.T) {
 		d.mu.RUnlock()
 	}
 
-	if seen[0] != initRetryMin {
-		t.Errorf("first backoff = %v, want %v", seen[0], initRetryMin)
+	if seen[0] != minInitRetry {
+		t.Errorf("first backoff = %v, want %v", seen[0], minInitRetry)
 	}
 	for i := 1; i < len(seen); i++ {
 		if seen[i] < seen[i-1] {
 			t.Errorf("backoff shrank: %v -> %v at step %d", seen[i-1], seen[i], i)
 		}
 	}
-	if last := seen[len(seen)-1]; last != initRetryMax {
-		t.Errorf("backoff capped at %v, want %v", last, initRetryMax)
+	if last := seen[len(seen)-1]; last != maxInitRetry {
+		t.Errorf("backoff capped at %v, want %v", last, maxInitRetry)
 	}
 
 	// Success clears the pacing so a recovered network reconnects at once.

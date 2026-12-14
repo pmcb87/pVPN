@@ -297,8 +297,8 @@ func (d *Daemon) initSession() error {
 
 // Retry pacing for a session init that left us without a server list.
 const (
-	initRetryMin = 30 * time.Second
-	initRetryMax = 30 * time.Minute
+	minInitRetry = 30 * time.Second
+	maxInitRetry = 30 * time.Minute
 )
 
 // noteInitResult records the outcome of an initSession attempt and sets
@@ -316,11 +316,11 @@ func (d *Daemon) noteInitResult(err error) {
 	}
 
 	wait := d.initBackoff * 2
-	if wait < initRetryMin {
-		wait = initRetryMin
+	if wait < minInitRetry {
+		wait = minInitRetry
 	}
-	if wait > initRetryMax {
-		wait = initRetryMax
+	if wait > maxInitRetry {
+		wait = maxInitRetry
 	}
 
 	// Honor the server's own cooldown when it is longer than ours.
