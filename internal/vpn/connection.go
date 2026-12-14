@@ -100,7 +100,6 @@ type Connection struct {
 	lastKillSwitch  bool
 	lastProtocol    string
 	lastCustomDNS   []string
-	lastMode        string
 
 	// lastKeyPair / lastCert are the credentials the live tunnel was
 	// built with. Proton certificates are valid for 7 days and are not
@@ -254,7 +253,6 @@ func (c *Connection) Connect(ctx context.Context, server *api.LogicalServer, kp 
 	c.lastProtocol = protocol
 	c.lastCustomDNS = customDNS
 	c.mode = mode
-	c.lastMode = mode
 	c.mu.Unlock()
 
 	var err error

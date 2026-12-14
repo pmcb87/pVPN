@@ -120,16 +120,13 @@ func TestWaitProxyReadyCtxCancel(t *testing.T) {
 }
 
 // TestConnectionModeAccessors covers the new mode attribute, accessor, and the
-// netstack handle helper: Mode/lastMode reflect the set mode, and currentNet
-// is nil when no proxy tunnel has been established.
+// netstack handle helper: Mode reflects the set mode, and currentNet is nil
+// when no proxy tunnel has been established.
 func TestConnectionModeAccessors(t *testing.T) {
-	c := &Connection{mode: "proxy", lastMode: "proxy"}
+	c := &Connection{mode: "proxy"}
 
 	if got := c.Mode(); got != "proxy" {
 		t.Fatalf("Mode() = %q, want %q", got, "proxy")
-	}
-	if c.lastMode != "proxy" {
-		t.Fatalf("lastMode = %q, want %q", c.lastMode, "proxy")
 	}
 	// No proxy tunnel is set, so the netstack handle is nil.
 	if n := c.currentNet(); n != nil {

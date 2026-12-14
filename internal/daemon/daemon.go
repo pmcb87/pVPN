@@ -633,6 +633,9 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 	conn := vpn.NewConnection(d.client, dnsBackend)
 	conn.EnableReconnect(d.cfg.Connection.Reconnect)
 	if mode == "proxy" {
+		if err := d.cfg.Proxy.Validate(); err != nil {
+			return err
+		}
 		conn.SetProxyConfig(d.cfg.Proxy.Socks5Listen, d.cfg.Proxy.HTTPListen)
 	}
 
