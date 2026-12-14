@@ -23,6 +23,9 @@ type fakeDialer struct {
 	udp      *fakePacketConn
 	udpErr   error
 	lookedUp []string
+	// handler, when set, serves the origin side of each dialed conn instead
+	// of the default echo.
+	handler func(net.Conn)
 }
 
 func newFakeDialer() *fakeDialer {
@@ -37,6 +40,10 @@ func (f *fakeDialer) DialContext(_ context.Context, network, address string) (ne
 		return nil, f.dialErr
 	}
 	local, remote := net.Pipe()
+	if f.handler != nil {
+		go f.handler(remote)
+		return local, nil
+	}
 	go func() {
 		_, _ = io.Copy(remote, remote)
 		_ = remote.Close()
