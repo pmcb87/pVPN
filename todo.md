@@ -13,8 +13,8 @@ Last updated: 2026-12-14.
 
 ## M1 — proxy mode (SOCKS5/HTTP over in-process WireGuard on netstack)
 Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `socks5h://` / HTTP.
-- [ ] Netstack proxy tunnel (wireguard-go on `tun/netstack`, MTU 1420 / 1320 Stealth); exposes a netstack dialer.
-- [ ] `TunnelConfig` gains MTU (+ DNS address); netstack tunnel satisfies the tunnel seam / exposes `Net` for dialing.
+- [x] Netstack proxy tunnel (wireguard-go on `tun/netstack`, MTU 1420 / 1320 Stealth); exposes a netstack dialer. *(Task 1, commit b66f93b)*
+- [x] `TunnelConfig` gains MTU (+ DNS address); netstack tunnel satisfies the tunnel seam / exposes `Net` for dialing. *(Task 1)*
 - [ ] SOCKS5 server (RFC 1928): no-auth, CONNECT + UDP ASSOCIATE, IPv4 + domain; IPv6 → `0x08`; BIND → `0x07`; dials via netstack.
 - [ ] HTTP proxy: CONNECT tunnelling + absolute-URI forwarding; dials via netstack.
 - [ ] DNS through tunnel (resolve domain targets at `10.2.0.1` / custom DNS, via netstack).
@@ -47,6 +47,7 @@ These require a real Proton account and root on macOS; staged but unverified by 
 
 ## Known issues / tech debt
 - [ ] Pre-existing data race: daemon signal handler reads `d.netMon`/`d.sleepMon` while `Run()` assigns them (predates M0; not exercised by current tests). Candidate for a hardening pass — guard with a mutex or set before installing the handler.
+- [ ] gVisor netstack `stack.Close()` is NOT called by wireguard-go's `netTun.Close()` at the pinned version (`v0.0.0-20231211153847`), so netstack stack resources may linger across many proxy-mode reconnects. Watch memory/fd growth during long reconnect loops; may need an upstream bump or an explicit stack teardown. *(Noted during M1 Task 1 review.)*
 
 ## Ideas / later (spec §16 — out of current scope)
 - Per-app isolation on Linux (network namespaces, `pvpnctl exec`).
