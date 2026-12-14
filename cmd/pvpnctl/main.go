@@ -163,7 +163,7 @@ func cmdConnect(client *ipc.Client) {
 	}
 
 	fmt.Printf("Connecting to %s...\n", server)
-	if err := client.Connect(server, protocol); err != nil {
+	if err := client.Connect(server, protocol, ""); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

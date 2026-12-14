@@ -690,7 +690,7 @@ func (a App) connectDaemon(server *api.LogicalServer) tea.Cmd {
 	dc := a.daemonClient
 	name := server.Name
 	return func() tea.Msg {
-		if err := dc.Connect(name, ""); err != nil {
+		if err := dc.Connect(name, "", ""); err != nil {
 			return connectErrorMsg{Err: err}
 		}
 		return nil // state changes come via events

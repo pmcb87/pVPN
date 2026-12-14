@@ -38,6 +38,7 @@ type LoginParams struct {
 type ConnectParams struct {
 	Server   string `json:"server"`             // server name, country code, or "fastest"
 	Protocol string `json:"protocol,omitempty"` // "smart", "wireguard", "stealth"
+	Mode     string `json:"mode,omitempty"`     // "tunnel" or "proxy"; empty = config default
 }
 
 type SettingsSetParams struct {
@@ -54,6 +55,9 @@ type StatusData struct {
 	Country       string `json:"country,omitempty"`
 	EntryCountry  string `json:"entry_country,omitempty"`
 	Protocol      string `json:"protocol,omitempty"`
+	Mode          string `json:"mode,omitempty"`         // "tunnel" or "proxy"
+	ProxySOCKS5   string `json:"proxy_socks5,omitempty"` // SOCKS5 listener address (proxy mode)
+	ProxyHTTP     string `json:"proxy_http,omitempty"`   // HTTP proxy listener address (proxy mode)
 	Duration      int64  `json:"duration_sec,omitempty"` // seconds connected
 	RxBytes       int64  `json:"rx_bytes,omitempty"`
 	TxBytes       int64  `json:"tx_bytes,omitempty"`
