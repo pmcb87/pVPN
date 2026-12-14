@@ -4,17 +4,16 @@ package vpn
 
 import (
 	"errors"
-	"net"
 	"testing"
 
 	"github.com/YourDoritos/pvpn/internal/platform"
 )
 
 func TestDarwinStubsUnsupported(t *testing.T) {
-	ks, _ := newKillSwitch()
-	if err := ks.Enable(net.IPv4(1, 2, 3, 4), nil); !errors.Is(err, platform.ErrUnsupported) {
-		t.Fatalf("killswitch.Enable = %v, want ErrUnsupported", err)
-	}
+	// NOTE (Task 7): the kill-switch half of this test was removed because the
+	// macOS pf kill switch is now a real implementation (darwinKillSwitch), no
+	// longer an ErrUnsupported stub. The tunnel half below stays until Task 10
+	// replaces the tunnel stub.
 	tun, err := newTunnel("wireguard", nil)
 	if err != nil {
 		t.Fatalf("newTunnel err = %v", err)

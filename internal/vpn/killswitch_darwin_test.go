@@ -76,6 +76,48 @@ func TestBuildPFRules_TerminalBlock(t *testing.T) {
 	}
 }
 
+func TestParsePFToken(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		want string
+	}{
+		{"typical", "pf enabled\nToken : 4751133548388871926\n", "4751133548388871926"},
+		{"extra_spaces", "  Token :   12345  \n", "12345"},
+		{"no_token", "pf already enabled\n", ""},
+		{"empty", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := parsePFToken(c.out); got != c.want {
+				t.Errorf("parsePFToken(%q) = %q, want %q", c.out, got, c.want)
+			}
+		})
+	}
+}
+
+func TestUnionIPv4(t *testing.T) {
+	ip := func(s string) net.IP { return net.ParseIP(s) }
+
+	// Dedup across a and b, preserve a's order first, drop non-IPv4.
+	a := []net.IP{ip("1.1.1.1"), ip("2.2.2.2"), ip("2001:db8::1")}
+	b := []net.IP{ip("2.2.2.2"), ip("3.3.3.3"), ip("::1")}
+	got := unionIPv4(a, b)
+	want := []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"}
+	if len(got) != len(want) {
+		t.Fatalf("unionIPv4 len = %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i, w := range want {
+		if got[i].String() != w {
+			t.Errorf("unionIPv4[%d] = %s, want %s (full: %v)", i, got[i], w, got)
+		}
+	}
+
+	if out := unionIPv4(nil, nil); len(out) != 0 {
+		t.Errorf("unionIPv4(nil, nil) = %v, want empty", out)
+	}
+}
+
 func TestBuildPFRules_StableAcrossServerIPs(t *testing.T) {
 	strip := func(s, ip string) string {
 		var out []string
