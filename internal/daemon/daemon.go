@@ -392,7 +392,7 @@ func (d *Daemon) doAutoConnect() {
 	}
 
 	log.Printf("Auto-connecting to %s (%s)...", server.Name, server.ExitCountry)
-	if err := d.doConnect(server, d.cfg.Connection.Protocol); err != nil {
+	if err := d.doConnect(server, d.cfg.Connection.Protocol, d.cfg.Connection.Mode); err != nil {
 		log.Printf("Auto-connect failed: %v", err)
 	}
 }
@@ -486,7 +486,11 @@ func (d *Daemon) cmdStatus() *ipc.Response {
 		}
 		d.mu.RLock()
 		data.Protocol = d.conn.Protocol()
+		data.Mode = d.conn.Mode()
 		d.mu.RUnlock()
+		if data.Mode == "proxy" {
+			data.ProxySOCKS5, data.ProxyHTTP = conn.ProxyAddrs()
+		}
 	}
 
 	return &ipc.Response{OK: true, Data: ipc.MarshalData(data)}
@@ -528,13 +532,14 @@ func (d *Daemon) cmdConnect(params json.RawMessage) *ipc.Response {
 	if protocol == "" {
 		protocol = d.cfg.Connection.Protocol
 	}
+	mode := resolveMode(p.Mode, d.cfg.Connection.Mode)
 
 	// Connect in background, return immediately. The doConnect context
 	// is derived from d.ctx so daemon shutdown cancels it, and capped
 	// at connectTimeout so a stuck attempt doesn't hang forever.
 	log.Printf("Connecting to %s (%s)...", server.Name, server.ExitCountry)
 	go func() {
-		if err := d.doConnect(server, protocol); err != nil {
+		if err := d.doConnect(server, protocol, mode); err != nil {
 			log.Printf("Connect failed: %v", err)
 			d.broadcast(&ipc.Event{
 				Type: "state-changed",
@@ -549,7 +554,15 @@ func (d *Daemon) cmdConnect(params json.RawMessage) *ipc.Response {
 	return &ipc.Response{OK: true}
 }
 
-func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
+// resolveMode returns the connect-request mode if set, else the configured one.
+func resolveMode(paramMode, cfgMode string) string {
+	if paramMode != "" {
+		return paramMode
+	}
+	return cfgMode
+}
+
+func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) error {
 	// Serialize concurrent connect requests so two overlapping connects
 	// can't race (F-11). cmdStatus uses d.mu.RLock, so we can't hold
 	// the data lock for the ~3-second connect — this dedicated mutex is
@@ -575,9 +588,15 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
 	ctx, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
 	defer cancel()
 
-	dnsBackend, err := network.DetectBackend()
-	if err != nil {
-		return fmt.Errorf("detect network backend: %w", err)
+	// Proxy mode sets no host DNS (the netstack tunnel resolves in-process),
+	// so there is no host backend to detect; the connection never uses it.
+	var err error
+	var dnsBackend network.DNSBackend
+	if mode != "proxy" {
+		dnsBackend, err = network.DetectBackend()
+		if err != nil {
+			return fmt.Errorf("detect network backend: %w", err)
+		}
 	}
 
 	kp, err := api.GenerateKeyPair()
@@ -613,6 +632,9 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
 
 	conn := vpn.NewConnection(d.client, dnsBackend)
 	conn.EnableReconnect(d.cfg.Connection.Reconnect)
+	if mode == "proxy" {
+		conn.SetProxyConfig(d.cfg.Proxy.Socks5Listen, d.cfg.Proxy.HTTPListen)
+	}
 
 	// Wire up event broadcasting
 	conn.OnStateChange(func(state vpn.State) {
@@ -643,7 +665,12 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
 		}),
 	})
 
-	if err := conn.Connect(ctx, server, kp, cert, certFeatures, d.cfg.Connection.KillSwitch, protocol, d.cfg.DNS.CustomDNS, ""); err != nil {
+	// There is no host kill switch in proxy mode.
+	killSwitch := d.cfg.Connection.KillSwitch
+	if mode == "proxy" {
+		killSwitch = false
+	}
+	if err := conn.Connect(ctx, server, kp, cert, certFeatures, killSwitch, protocol, d.cfg.DNS.CustomDNS, mode); err != nil {
 		return err
 	}
 
@@ -653,7 +680,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
 	// something raced or crashed during setup and the user is not
 	// protected — tear the connection down and fail loudly rather than
 	// silently leave them unprotected.
-	if d.cfg.Connection.KillSwitch {
+	if mode != "proxy" && d.cfg.Connection.KillSwitch {
 		if err := vpn.VerifyKillSwitch(); err != nil {
 			log.Printf("Kill switch verification failed after connect: %v — tearing down", err)
 			conn.Disconnect()
@@ -786,7 +813,7 @@ func (d *Daemon) cmdSettings(params json.RawMessage) *ipc.Response {
 		d.mu.RLock()
 		conn := d.conn
 		d.mu.RUnlock()
-		if conn != nil && conn.State() == vpn.StateConnected {
+		if conn != nil && conn.State() == vpn.StateConnected && conn.Mode() != "proxy" {
 			if err := conn.SetKillSwitch(newKS); err != nil {
 				log.Printf("Live kill switch toggle failed: %v", err)
 			} else {
