@@ -662,6 +662,13 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 		})
 	})
 	conn.OnLog(func(msg string) {
+		// Record every connection message in the daemon log (and so in
+		// --log-file), not only in the IPC event stream. Without this the
+		// per-step connect messages (protocol selection, routes, DNS, Local
+		// Agent) are visible only to an attached TUI and never land in the
+		// log, which makes field diagnosis of a bring-up that "connects" but
+		// carries no traffic impossible.
+		log.Printf("%s", msg)
 		d.broadcast(&ipc.Event{
 			Type: "log",
 			Data: ipc.MarshalData(ipc.LogData{Message: msg}),

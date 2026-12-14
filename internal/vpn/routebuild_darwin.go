@@ -4,6 +4,7 @@ package vpn
 
 import (
 	"net"
+	"strings"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -106,10 +107,40 @@ func tunnelRoutePlan(serverIP, oldGW net.IP, utunIdx int) []*route.RouteMessage 
 	}
 }
 
-// parseDefaultGateway dumps the routing table (read-only, no root) and
-// returns the IPv4 default gateway and the ifindex it points out of. It is
-// the companion of hasDefaultRoute (defaultroute_darwin.go) — same RIB
-// walk, but it extracts RTAX_GATEWAY + the message Index.
+// isTunnelInterfaceName reports whether name is a VPN tunnel interface that
+// must never be mistaken for the physical uplink. On macOS our WireGuard
+// tunnel (and iCloud Private Relay, other VPNs) is a utunN device; the
+// physical uplink is always enN / an equivalent. See parseDefaultGateway.
+func isTunnelInterfaceName(name string) bool {
+	return strings.HasPrefix(name, "utun")
+}
+
+// isTunnelIfindex resolves ifindex to an interface and reports whether it is a
+// tunnel device. An unresolvable index is treated as not-a-tunnel (fail open:
+// better to consider a route than to wrongly discard the only default).
+func isTunnelIfindex(idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	ifi, err := net.InterfaceByIndex(idx)
+	if err != nil {
+		return false
+	}
+	return isTunnelInterfaceName(ifi.Name)
+}
+
+// parseDefaultGateway dumps the routing table (read-only, no root) and returns
+// the IPv4 *physical* default gateway and the ifindex it points out of. It is
+// the companion of hasDefaultRoute (defaultroute_darwin.go) — same RIB walk,
+// but it extracts RTAX_GATEWAY + the message Index.
+//
+// It deliberately skips any default route that egresses a tunnel interface
+// (utunN). Once our own full tunnel is up it installs a `default via 10.2.0.1
+// utunN`, and without this skip RefreshLAN's gateway-follow would read that as
+// the new "physical" gateway and relocate the Proton server's /32 host route
+// onto the tunnel — looping the encrypted WireGuard transport back into the
+// tunnel so it can never reach the server. (The server host route must always
+// pin to the real NIC; see hostRouteMsg and router_darwin.go RefreshLAN.)
 func parseDefaultGateway() (gw net.IP, ifIndex int, ok bool) {
 	rib, err := route.FetchRIB(unix.AF_UNSPEC, route.RIBTypeRoute, 0)
 	if err != nil {
@@ -133,6 +164,9 @@ func parseDefaultGateway() (gw net.IP, ifIndex int, ok bool) {
 		dst, dok := rm.Addrs[unix.RTAX_DST].(*route.Inet4Addr)
 		if !dok || dst.IP != [4]byte{} {
 			continue // not the default route
+		}
+		if isTunnelIfindex(rm.Index) {
+			continue // never follow a default that egresses the VPN tunnel
 		}
 		if g, gok := rm.Addrs[unix.RTAX_GATEWAY].(*route.Inet4Addr); gok {
 			return net.IPv4(g.IP[0], g.IP[1], g.IP[2], g.IP[3]), rm.Index, true

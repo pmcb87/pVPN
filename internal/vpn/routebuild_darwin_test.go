@@ -40,6 +40,24 @@ func TestIfaceRouteMsg_MarshalsViaInterface(t *testing.T) {
 	}
 }
 
+func TestIsTunnelInterfaceName(t *testing.T) {
+	// The physical uplink must be recognized as NOT a tunnel, so the server
+	// host route pins to it; tunnel devices must be excluded so RefreshLAN
+	// never relocates the server route onto the tunnel (the loop bug).
+	tunnels := []string{"utun0", "utun4", "utun10"}
+	physical := []string{"en0", "en1", "lo0", "bridge0", "awdl0"}
+	for _, n := range tunnels {
+		if !isTunnelInterfaceName(n) {
+			t.Errorf("isTunnelInterfaceName(%q) = false, want true", n)
+		}
+	}
+	for _, n := range physical {
+		if isTunnelInterfaceName(n) {
+			t.Errorf("isTunnelInterfaceName(%q) = true, want false (physical uplink)", n)
+		}
+	}
+}
+
 func TestV6RejectMsg_HasRejectFlag(t *testing.T) {
 	_, n, _ := net.ParseCIDR("::/1")
 	m := v6RejectMsg(unix.RTM_ADD, n.IP, n.Mask)
