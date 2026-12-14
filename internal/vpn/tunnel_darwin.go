@@ -41,7 +41,7 @@ func (t *darwinUtunTunnel) log(format string, args ...any) {
 func (t *darwinUtunTunnel) Up(cfg *TunnelConfig) error {
 	// Conflict guard (§8.6): refuse if another VPN already owns the default route.
 	if other := conflictingUtun(""); other != "" {
-		return fmt.Errorf("Another VPN is active on %s. Disconnect it, or use proxy mode.", other)
+		return fmt.Errorf("another VPN is active on %s; disconnect it, or use proxy mode", other)
 	}
 
 	mtu := cfg.MTU
