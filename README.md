@@ -120,9 +120,10 @@ guarded by the `pvpn` group.
 **macOS is proxy-only for now.** There is no system-wide VPN on macOS yet:
 only apps you point at the local SOCKS5/HTTP proxy are protected, and
 everything else on the machine keeps using your normal connection. Because
-the config default is `mode = "tunnel"`, on macOS always connect with
-`--mode proxy` or set `mode = "proxy"` (the TUI Settings tab has a
-"Connection mode" row). Details: [docs/architecture.md](docs/architecture.md).
+macOS defaults to `mode = "proxy"` automatically, so you do not need to pass
+`--mode proxy` (the TUI Settings tab has a "Connection mode" row; selecting
+tunnel on macOS fails with a clear "not supported" error). Details:
+[docs/architecture.md](docs/architecture.md).
 
 ## Install
 
@@ -150,9 +151,8 @@ On **macOS** the same command downloads the `pvpn`, `pvpnd` and `pvpnctl`
 `darwin-arm64` / `darwin-amd64` binaries for the release, verifies checksums,
 installs `/Library/LaunchDaemons/com.pvpn.pvpnd.plist` and loads it. It needs
 a release that actually publishes `*-darwin-*` assets; if there is none yet,
-[build from source](#build-from-source). Unlike on Linux, the macOS installer
-does not create the `pvpn` group — see [docs/usage.md](docs/usage.md#macos-the-pvpn-group)
-for the two commands to run first.
+[build from source](#build-from-source). macOS needs no group setup: the daemon
+uses the built-in `admin` group, so any admin user can use the client.
 
 ### AUR (Arch Linux)
 
@@ -262,7 +262,7 @@ sudo pvpnd
 pvpn
 
 # CLI usage
-pvpnctl connect fastest                 # uses [connection] mode (default: tunnel)
+pvpnctl connect fastest                 # uses [connection] mode (default: tunnel on Linux, proxy on macOS)
 pvpnctl connect DE --protocol stealth   # smart | wireguard | stealth
 pvpnctl connect fastest --mode proxy    # tunnel | proxy
 pvpnctl status
@@ -407,7 +407,7 @@ Both are owned `root:pvpn` and group-writable so members of the `pvpn` group
 
 ```toml
 [connection]
-mode = "tunnel"            # "tunnel" (default) or "proxy"
+mode = "tunnel"            # "tunnel" (Linux default) or "proxy" (macOS default)
 
 [proxy]
 socks5_listen = "127.0.0.1:1080"

@@ -8,9 +8,8 @@ For how it works internally, see [architecture.md](architecture.md).
 > - **macOS:** **proxy mode only.** There is **no system-wide VPN on macOS yet**
 >   (a native macOS tunnel is a planned later milestone). Only apps you point at
 >   the local SOCKS5/HTTP proxy are protected; everything else on the Mac keeps
->   using your normal connection. Because the built-in default is
->   `mode = "tunnel"`, **on macOS always connect with `--mode proxy`** (or set
->   `mode = "proxy"` once, see [Settings](#settings)).
+>   using your normal connection. macOS **defaults to `mode = "proxy"`**, so you
+>   do not need to pass `--mode proxy` (see [Settings](#settings)).
 
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
@@ -50,24 +49,6 @@ loads it with `launchctl`. This requires a release that publishes
 has none, build from source (below). `curl`, `shasum` and `launchctl` must be
 present (they are on stock macOS).
 
-#### macOS: the `pvpn` group
-
-Unlike the Linux installer, **the macOS installer does not create the `pvpn`
-group.** `pvpnd` needs it to start (it creates its directories as `root:pvpn`)
-and your user must be in it to reach the daemon socket and config. Create it
-and add yourself, then restart the daemon:
-
-```bash
-sudo dseditgroup -o create pvpn
-sudo dseditgroup -o edit -a "$USER" -t user pvpn
-sudo launchctl kickstart -k system/com.pvpn.pvpnd
-```
-
-Open a new terminal afterwards so your shell picks up the new membership (log
-out and in if it still reports a permission error). Until the group exists,
-`pvpnd` exits with `lookup group "pvpn"` in its log and launchd keeps
-restarting it.
-
 #### macOS: build from source
 
 ```bash
@@ -77,7 +58,6 @@ sudo mkdir -p /usr/local/bin
 sudo install -m755 pvpn pvpnd pvpnctl /usr/local/bin/
 sudo install -d -m755 -o root -g wheel "/Library/Application Support/pvpn" /Library/Logs/pvpn
 sudo install -m644 -o root -g wheel dist/com.pvpn.pvpnd.plist /Library/LaunchDaemons/
-# create the pvpn group first (see above), then:
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.pvpn.pvpnd.plist
 ```
 
@@ -98,11 +78,13 @@ installers.
 | IPC socket | `/run/pvpn/pvpn.sock` | `/var/run/pvpn/pvpn.sock` |
 | Service definition | `/etc/systemd/system/pvpnd.service` (+ `pvpn-preboot-killswitch.service`) | `/Library/LaunchDaemons/com.pvpn.pvpnd.plist` |
 | Daemon logs | `journalctl -u pvpnd` | `/Library/Logs/pvpn/pvpnd.log` |
-| Group | `pvpn` (created by the installer) | `pvpn` (you create it, see above) |
+| Group | `pvpn` (created by the installer) | `admin` (built in, no setup) |
 
-The config and data directories are `root:pvpn` mode `0750`; `config.toml` and
-`session.enc` are `root:pvpn` `0660`, so members of `pvpn` can use and edit them.
-The socket is `root:pvpn` `0660` (root-only if the group is missing).
+The config and data directories are `root:pvpn` (macOS: `root:admin`) mode
+`0750`; `config.toml` and `session.enc` are `0660` in the same group, so members
+of that group can use and edit them. The socket is `0660` in that group
+(root-only if the group is missing). On macOS the group is `admin`, which every
+administrator account is already in.
 
 ## First-time login
 
@@ -129,8 +111,8 @@ history and process listings, so prefer the TUI on shared machines.
   default if omitted).
 - `--protocol`: `smart` (default via config), `wireguard` or `stealth`.
 - `--mode`: `tunnel` or `proxy`. If omitted, the daemon uses `[connection] mode`
-  from the config (default `tunnel`). Any other value is rejected before
-  contacting the daemon: `invalid --mode "x" (want tunnel or proxy)`.
+  from the config (default `tunnel` on Linux, `proxy` on macOS). Any other value
+  is rejected before contacting the daemon: `invalid --mode "x" (want tunnel or proxy)`.
 
 `connect` returns immediately with "Connection initiated"; the connection comes
 up in the background. Check it with `pvpnctl status`.
@@ -295,7 +277,7 @@ applies to a live tunnel-mode connection).
 
 - **Connection mode** (`[connection] mode`): Tunnel or Proxy. This is the default
   used when you connect from the TUI or run `pvpnctl connect` without `--mode`,
-  and by auto-connect. On macOS set it to Proxy.
+  and by auto-connect. The default is Tunnel on Linux and Proxy on macOS.
 - **Kill Switch** (`[connection] killswitch`, default on): tunnel mode only. In
   proxy mode it is **n/a**: there is no host kill switch, and the toggle has no
   effect on a proxy connection.
@@ -362,14 +344,10 @@ running or you cannot reach its socket.
 - Linux: `systemctl status pvpnd`, `journalctl -u pvpnd -e`.
 - macOS: `sudo launchctl print system/com.pvpn.pvpnd` and
   `tail -n 50 /Library/Logs/pvpn/pvpnd.log`.
-- Permission denied on the socket or `config.toml`: you are not in the `pvpn`
-  group yet, or the shell has not picked it up (new shell on Linux; new terminal
-  or re-login on macOS).
-
-**macOS: `pvpnd` keeps restarting / log shows `lookup group "pvpn"`.** The `pvpn`
-group does not exist. See [macOS: the pvpn group](#macos-the-pvpn-group). (The
-error text suggests `groupadd`, which does not exist on macOS; use
-`dseditgroup`.)
+- Permission denied on the socket or `config.toml`: on Linux you are not in the
+  `pvpn` group yet, or the shell has not picked it up (open a new shell). On
+  macOS your account must be an administrator (member of `admin`); a standard
+  user cannot reach the daemon.
 
 **`<addr> is already in use (proxy.socks5_listen)`** (or `proxy.http_listen`).
 Another process holds the port. Find it with `lsof -nP -iTCP:1080 -sTCP:LISTEN`,
@@ -394,9 +372,10 @@ event monitors are not implemented yet.
 Anything not configured to use `127.0.0.1:1080` / `:3128` uses your normal
 connection. There is no system-wide mode on macOS in this release.
 
-**macOS: `pvpnctl connect` without `--mode proxy` fails with `not supported on
-this platform`.** The default mode is `tunnel`, which is not implemented on macOS.
-Use `--mode proxy` or set `[connection] mode = "proxy"`.
+**macOS: `pvpnctl connect --mode tunnel` fails with `not supported on this
+platform`.** Tunnel mode is not implemented on macOS yet. Omit `--mode` (the
+macOS default is proxy) or use `--mode proxy`; if you set `[connection] mode =
+"tunnel"` by hand, change it back to `"proxy"`.
 
 **DNS lookups leak (visible to your ISP resolver).** The client resolved the name
 locally. Use `socks5h://` (or enable "Proxy DNS when using SOCKS v5" in Firefox),
@@ -435,5 +414,4 @@ curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh 
 - **macOS:** boots out and removes `/Library/LaunchDaemons/com.pvpn.pvpnd.plist`
   and the three binaries. `--purge` also removes
   `/Library/Application Support/pvpn` (config and session), `/Library/Logs/pvpn`
-  and `/var/run/pvpn`. The uninstaller does not remove the `pvpn` group; remove
-  it yourself with `sudo dseditgroup -o delete pvpn` if you want.
+  and `/var/run/pvpn`.

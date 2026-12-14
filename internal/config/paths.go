@@ -10,8 +10,9 @@ import (
 
 // SocketGroup is the Unix group that gates access to config, data,
 // and the IPC socket. Both the daemon and unprivileged TUI users
-// must share this group.
-const SocketGroup = "pvpn"
+// must share this group. It is per-OS: "pvpn" on Linux, "admin" on macOS
+// (which always exists, so no manual group setup is needed there).
+const SocketGroup = osSocketGroup
 
 // configDir and dataDir hold the resolved paths. They default to the
 // system locations and can be overridden in tests via setTestDirs.

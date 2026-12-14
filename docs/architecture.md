@@ -56,8 +56,8 @@ Clients talk to the daemon over a Unix domain socket (`config.SocketPath()`):
 | macOS | `/var/run/pvpn/pvpn.sock` |
 
 `PVPN_SOCKET` overrides the path for `pvpnd`. The daemon sets the socket to
-`root:pvpn`, mode `0660`; if the `pvpn` group does not exist it falls back to
-`0600` (root only) and logs a warning. The same group also gates the config and
+`root:pvpn` (macOS: `root:admin`), mode `0660`; if that group does not exist it
+falls back to `0600` (root only) and logs a warning. The same group also gates the config and
 data directories (`0750`) and the shared `config.toml`/`session.enc` (`0660`).
 
 **Wire format** (`internal/ipc/protocol.go`): every message is one JSON object
@@ -96,7 +96,8 @@ applied live to an existing tunnel-mode connection.
 
 ## 3. Tunnel mode vs proxy mode
 
-Mode is an attribute of a connection: `tunnel` (default) or `proxy`. It is
+Mode is an attribute of a connection: `tunnel` (default on Linux) or `proxy`
+(default on macOS). It is
 chosen per connect with `pvpnctl connect --mode`, falling back to
 `[connection] mode`, which the TUI Settings tab edits. Auto-connect also uses the
 configured mode.
@@ -291,8 +292,9 @@ yet.
   certificate, which handles the window right after wake.
 - Because the tunnel, router and kill switch are stubs, a **tunnel-mode connect
   on macOS fails** with a `not supported on this platform` error. The config
-  default is still `mode = "tunnel"`, so macOS users must select proxy mode
-  (`--mode proxy` or `[connection] mode = "proxy"`).
+  default on macOS is therefore `mode = "proxy"`, so a fresh install works
+  without any flag; the socket and data directories use the built-in `admin`
+  group instead of `pvpn`.
 - Network-change and wake monitors are no-ops until M2, so nothing nudges the
   connection the moment the network changes or the Mac wakes. A macOS proxy
   session recovers through the connection's own health monitor, which checks
@@ -326,7 +328,7 @@ yet.
 - **ARP/LAN hardening.** `arp_ignore=2`, `arp_announce=2`, `rp_filter=1` are set
   for the duration of the connection and reverted from saved values on teardown.
 - **IPC.** The socket and shared files are `root:pvpn` `0660`; only members of
-  the `pvpn` group can drive the daemon.
+  the `pvpn` group (macOS: `admin`) can drive the daemon.
 
 ### Proxy mode (both OSes)
 

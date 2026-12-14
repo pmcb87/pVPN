@@ -25,7 +25,7 @@ type UIConfig struct {
 }
 
 type ConnectionConfig struct {
-	Mode        string `toml:"mode"`         // "tunnel" (default) or "proxy"
+	Mode        string `toml:"mode"`         // "tunnel" or "proxy"; default is tunnel on Linux, proxy on macOS
 	Protocol    string `toml:"protocol"`     // "wireguard" | "stealth"
 	DefaultPort int    `toml:"default_port"` // 51820
 	KillSwitch  bool   `toml:"killswitch"`
@@ -94,7 +94,7 @@ type DNSConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Connection: ConnectionConfig{
-			Mode:        "tunnel",
+			Mode:        osDefaultConnectionMode,
 			Protocol:    "smart",
 			DefaultPort: 51820,
 			KillSwitch:  true,
