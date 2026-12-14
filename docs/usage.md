@@ -5,14 +5,12 @@ For how it works internally, see [architecture.md](architecture.md).
 
 > **Read this first: what runs where.**
 > - **Linux:** a system-wide VPN (**tunnel mode**, the default) *and* **proxy mode**.
-> - **macOS:** **proxy mode is the default** and the proven path. A native
->   system-wide tunnel (`--mode tunnel`) is now available but **experimental**:
->   newly added and not yet verified on real hardware (see
->   [macOS tunnel mode](#macos-tunnel-mode-experimental)). In proxy mode only
->   apps you point at the local SOCKS5/HTTP proxy are protected; everything else
->   on the Mac keeps using your normal connection. macOS **defaults to
->   `mode = "proxy"`**, so you do not need to pass `--mode proxy` (see
->   [Settings](#settings)).
+> - **macOS:** the system-wide **tunnel mode** is the default and is verified
+>   working on real hardware (see [macOS tunnel mode](#macos-tunnel-mode)).
+>   **Proxy mode** is also available (`--mode proxy`): only apps you point at the
+>   local SOCKS5/HTTP proxy are protected; everything else keeps using your
+>   normal connection. macOS **defaults to `mode = "tunnel"`** (same as Linux),
+>   so you do not need to pass `--mode` (see [Settings](#settings)).
 
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
@@ -114,8 +112,7 @@ history and process listings, so prefer the TUI on shared machines.
   default if omitted).
 - `--protocol`: `smart` (default via config), `wireguard` or `stealth`.
 - `--mode`: `tunnel` or `proxy`. If omitted, the daemon uses `[connection] mode`
-  from the config (default `tunnel` on Linux, `proxy` on macOS; `tunnel` on
-  macOS is experimental). Any other value
+  from the config (default `tunnel` on both Linux and macOS). Any other value
   is rejected before contacting the daemon: `invalid --mode "x" (want tunnel or proxy)`.
 
 `connect` returns immediately with "Connection initiated"; the connection comes
@@ -133,16 +130,16 @@ pvpnctl status
 pvpnctl disconnect
 ```
 
-On macOS, tunnel mode is available but experimental; see
-[macOS tunnel mode (experimental)](#macos-tunnel-mode-experimental) below.
+On macOS the full tunnel is the default and works the same way; see
+[macOS tunnel mode](#macos-tunnel-mode) below.
 
-### macOS tunnel mode (experimental)
+### macOS tunnel mode
 
-> **Experimental.** The macOS full tunnel is newly implemented and **has not yet
-> been verified on real hardware** (it needs root and a live Proton account;
-> that testing is pending). Proxy mode remains the default on macOS and is the
-> proven path. Use `--mode tunnel` only if you are prepared to troubleshoot, and
-> keep a way to recover (see below) if networking misbehaves.
+> **Verified on real hardware** (Apple silicon, live Proton account): traffic
+> exits through Proton, DNS is captured in-tunnel, the `pf` kill switch holds,
+> and disconnect restores the network. It is the macOS default. If networking
+> ever misbehaves, Ctrl-C on `pvpnd` or `pvpnctl disconnect` always restores it
+> (see recovery below) — no reboot needed.
 
 ```bash
 pvpnctl connect fastest --mode tunnel     # explicit, per connect
@@ -329,10 +326,9 @@ applies to a live tunnel-mode connection).
 
 - **Connection mode** (`[connection] mode`): Tunnel or Proxy. This is the default
   used when you connect from the TUI or run `pvpnctl connect` without `--mode`,
-  and by auto-connect. The default is Tunnel on Linux and Proxy on macOS (Tunnel
-  on macOS is experimental).
+  and by auto-connect. The default is Tunnel on both Linux and macOS.
 - **Kill Switch** (`[connection] killswitch`, default on): tunnel mode only
-  (nftables on Linux, `pf` on macOS; the macOS one is experimental). In
+  (nftables on Linux, `pf` on macOS). In
   proxy mode it is **n/a**: there is no host kill switch, and the toggle has no
   effect on a proxy connection.
 - **VPN Accelerator**, **Moderate NAT**, **NetShield**: requested through the
@@ -354,7 +350,7 @@ defaults below; the daemon and TUI rewrite the file when settings change.
 
 ```toml
 [connection]
-mode         = "tunnel"    # "tunnel" or "proxy" (macOS default: "proxy"; tunnel is experimental there)
+mode         = "tunnel"    # "tunnel" or "proxy" (default "tunnel" on Linux and macOS)
 protocol     = "smart"     # "smart", "wireguard" or "stealth"
 default_port = 51820
 killswitch   = true        # tunnel mode only
@@ -423,17 +419,17 @@ sleep or a network change relies on the daemon's network-change and wake
 monitors; if a connection does not come back after a few minutes, check
 `/Library/Logs/pvpn/pvpnd.log` and reconnect with `pvpnctl connect`.
 
-**Traffic is not going through the VPN at all (macOS).** Proxy mode is per-app.
-Anything not configured to use `127.0.0.1:1080` / `:3128` uses your normal
-connection. For a system-wide tunnel on macOS use the experimental
-`pvpnctl connect --mode tunnel` (see
-[macOS tunnel mode](#macos-tunnel-mode-experimental)).
+**Traffic is not going through the VPN at all (macOS, proxy mode).** Proxy mode
+is per-app: anything not configured to use `127.0.0.1:1080` / `:3128` uses your
+normal connection. The default on macOS is the full tunnel (`--mode tunnel`),
+which protects everything; see [macOS tunnel mode](#macos-tunnel-mode).
 
-**macOS: `pvpnctl connect --mode tunnel` does not connect.** The tunnel is
-experimental and unverified on real hardware, so check `pvpnctl status` and
-`/Library/Logs/pvpn/pvpnd.log`. It refuses to start if another VPN already owns
-the default route (disconnect the other VPN first). To fall back to the proven
-path, use `--mode proxy` or set `[connection] mode = "proxy"`.
+**macOS: `pvpnctl connect` does not connect in tunnel mode.** Check
+`pvpnctl status` and `/Library/Logs/pvpn/pvpnd.log` (or run `pvpnd --log-file
+<path>`). It refuses to start if another VPN already owns the default route
+(disconnect the other VPN first). To recover connectivity at any time, Ctrl-C
+`pvpnd` or run `pvpnctl disconnect`. To use the per-app proxy instead, pass
+`--mode proxy` or set `[connection] mode = "proxy"`.
 
 **macOS: network is blocked after a tunnel-mode crash or stop.** The `pf` kill
 switch intentionally blocks all non-VPN traffic, and it is persisted so `pvpnd`

@@ -4,7 +4,7 @@ A fast, lightweight **Proton VPN client for Linux and macOS** with a terminal UI
 
 Daemon-based architecture — the VPN stays connected when you close the TUI. Works with **NetworkManager**, **systemd-networkd + iwd**, or bare setups — auto-detects your network stack.
 
-Two connection modes: a **system-wide tunnel** (Linux; macOS is experimental) and a **local SOCKS5/HTTP proxy** (Linux and macOS) that sends only the apps you point at it through the VPN. See [Platform support](#platform-support).
+Two connection modes: a **system-wide tunnel** (Linux and macOS) and a **local SOCKS5/HTTP proxy** (Linux and macOS) that sends only the apps you point at it through the VPN. See [Platform support](#platform-support).
 
 Unlike the official Proton VPN Linux app, pVPN:
 - **Doesn't require NetworkManager** — works on any network setup
@@ -44,7 +44,7 @@ DE#905         DE     47%  P2P,Stream
 
 - Daemon + client architecture (VPN persists when TUI closes)
 - **Proxy mode** (Linux and macOS): local SOCKS5 + HTTP proxy backed by an in-process WireGuard tunnel — no routes, DNS or firewall changes on the host
-- **macOS support** — runs as a launchd daemon. Proxy mode is the default and the proven path; a native full tunnel is available but **experimental** (`--mode tunnel`, see [macOS full tunnel](#macos-full-tunnel-experimental))
+- **macOS support** — runs as a launchd daemon. The native full tunnel is the default and is verified working on real hardware (see [macOS full tunnel](#macos-full-tunnel)); proxy mode remains available via `--mode proxy`
 - Stealth protocol (WireGuard-over-TLS, bypasses DPI/firewalls)
 - Smart protocol selection (auto-detect best protocol/port)
 - Secure Core multi-hop (route through CH/IS/SE before exit)
@@ -53,7 +53,7 @@ DE#905         DE     47%  P2P,Stream
 - Custom DNS (override Proton DNS via config)
 - SRP authentication with 2FA
 - Session persists across restarts (no re-login)
-- Kill switch (nftables on Linux tunnel mode; pf on macOS tunnel mode, experimental)
+- Kill switch (nftables on Linux tunnel mode; pf on macOS tunnel mode)
 - NetShield (ad/tracker/malware blocking)
 - VPN Accelerator, Moderate NAT
 - IPv6 leak prevention
@@ -76,14 +76,13 @@ DE#905         DE     47%  P2P,Stream
 - macOS with `launchd` (the installer registers a root LaunchDaemon)
 - Apple silicon (`arm64`) or Intel (`amd64`)
 - A Proton VPN account
-- Proxy mode (the default) needs nothing else. The experimental full tunnel
-  (`--mode tunnel`) uses `utun`, `route`, `scutil` and `pfctl`, which ship with
-  macOS.
+- The full tunnel (the default) uses `utun`, `route`, `scutil` and `pfctl`,
+  which ship with macOS. Proxy mode (`--mode proxy`) needs nothing else.
 
 On both OSes the daemon (`pvpnd`) runs as `root`, even in proxy mode —
 it owns the Proton session and the local proxy listeners. Proxy mode
 itself needs no routing, DNS or firewall privileges because it touches
-none of them; tunnel mode (Linux, and experimental on macOS) does.
+none of them; tunnel mode (Linux and macOS) does.
 
 **Required only for specific features:**
 
@@ -115,17 +114,16 @@ guarded by the `pvpn` group.
 
 | | Linux | macOS (this release) |
 |---|---|---|
-| **Tunnel mode** (system-wide VPN: routes, DNS, kill switch) | Yes — the default | **Experimental** — newly added, opt-in via `--mode tunnel`, pending real-device verification |
-| **Proxy mode** (local SOCKS5/HTTP proxy) | Yes | **Yes — the default on macOS** and the proven path |
+| **Tunnel mode** (system-wide VPN: routes, DNS, kill switch) | Yes — the default | **Yes — the default**, verified working on real hardware |
+| **Proxy mode** (local SOCKS5/HTTP proxy) | Yes | Yes — opt-in via `--mode proxy` |
 | Daemon service | systemd (`pvpnd.service`) | launchd (`com.pvpn.pvpnd`) |
-| Kill switch | nftables (tunnel mode) | pf anchor (tunnel mode, experimental); n/a in proxy mode |
+| Kill switch | nftables (tunnel mode) | pf anchor (tunnel mode); n/a in proxy mode |
 
-**macOS defaults to proxy mode.** A fresh macOS config uses `mode = "proxy"`,
-so you do not need to pass `--mode proxy`. In proxy mode only apps you point at
-the local SOCKS5/HTTP proxy are protected, and everything else on the machine
-keeps using your normal connection. A native macOS full tunnel now exists but
-is opt-in and experimental; see
-[macOS full tunnel (experimental)](#macos-full-tunnel-experimental). Details:
+**macOS defaults to the full tunnel** (same as Linux). A fresh macOS config
+uses `mode = "tunnel"`, so you do not need to pass `--mode`. The full tunnel
+routes all IPv4 traffic through Proton, captures DNS, and enforces a `pf` kill
+switch; see [macOS full tunnel](#macos-full-tunnel). If you prefer to protect
+only specific apps, use `--mode proxy`. Details:
 [docs/architecture.md](docs/architecture.md).
 
 ## Install
@@ -265,9 +263,9 @@ sudo pvpnd
 pvpn
 
 # CLI usage
-pvpnctl connect fastest                 # uses [connection] mode (default: tunnel on Linux, proxy on macOS)
+pvpnctl connect fastest                 # uses [connection] mode (default: tunnel on Linux and macOS)
 pvpnctl connect DE --protocol stealth   # smart | wireguard | stealth
-pvpnctl connect fastest --mode proxy    # tunnel | proxy (tunnel on macOS is experimental)
+pvpnctl connect fastest --mode proxy    # tunnel | proxy
 pvpnctl status
 pvpnctl disconnect
 ```
@@ -341,16 +339,18 @@ Switching modes: `--mode` on `connect`, `[connection] mode` in the config, or
 the TUI Settings tab. If you omit `--mode`, the config value is used.
 More in [docs/usage.md](docs/usage.md).
 
-### macOS full tunnel (experimental)
+### macOS full tunnel
 
-> [!WARNING]
-> **Experimental.** The macOS full tunnel is newly implemented and has **not
-> yet been verified on real hardware** (it needs root and a live Proton
-> account; that testing is pending). Proxy mode is still the default on macOS
-> and is the proven path. Tunnel mode is opt-in for now; expect rough edges.
+> [!NOTE]
+> The macOS full tunnel is now the **default** on macOS and has been verified
+> working on real hardware (Apple silicon, live Proton account): real exit IP
+> through Proton, in-tunnel DNS, the `pf` kill switch, and clean teardown that
+> restores the network. It is newly stabilized — if you prefer to protect only
+> specific apps, proxy mode is still available via `--mode proxy`.
 
 ```bash
-pvpnctl connect fastest --mode tunnel   # or set "Connection mode" to Tunnel in the TUI
+pvpnctl connect fastest                 # full tunnel is the default on macOS
+pvpnctl connect fastest --mode proxy    # or protect only apps you point at the proxy
 ```
 
 What it does on macOS:
@@ -368,8 +368,8 @@ What it does on macOS:
 - Re-establishes the connection after network changes and wake from sleep.
 - Refuses to connect if another VPN already owns the default route.
 
-Proxy mode is unchanged and remains the default; omit `--mode` (or use
-`--mode proxy`) to stay on it.
+Full tunnel is the default on macOS (same as Linux); omit `--mode` to use it,
+or pass `--mode proxy` to protect only the apps you point at the local proxy.
 
 > [!CAUTION]
 > **Known limitation: boot-window kill-switch gap.** On macOS there is **no**
@@ -400,8 +400,8 @@ Proxy mode is unchanged and remains the default; omit `--mode` (or use
 
 Toggle features from the settings tab -- changes apply on next connection:
 
-- **Connection mode** -- Tunnel (system-wide; the default on Linux, experimental on macOS) or Proxy (local SOCKS5/HTTP; the default on macOS)
-- **Kill Switch** -- block all traffic if VPN drops (tunnel mode only, including experimental macOS tunnel; n/a in proxy mode)
+- **Connection mode** -- Tunnel (system-wide; the default on Linux and macOS) or Proxy (local SOCKS5/HTTP)
+- **Kill Switch** -- block all traffic if VPN drops (tunnel mode only, Linux and macOS; n/a in proxy mode)
 - **VPN Accelerator** -- split TCP for faster throughput
 - **Moderate NAT** -- deterministic NAT (useful for gaming/P2P)
 - **Port Forwarding** -- get an inbound port (displayed in status tab)
@@ -431,7 +431,7 @@ Note: Custom DNS bypasses NetShield ad/tracker blocking. In proxy mode custom DN
 6. Switches DNS to Proton's resolver (or custom DNS if configured)
 7. On disconnect: tears everything down in reverse order
 
-**Tunnel mode (macOS, experimental)** — the daemon creates a `utun` interface, installs split-default IPv4 routes plus IPv6 reject routes, sets DNS through `scutil`, and loads a `pf` kill switch in anchor `com.apple/250.pvpn`. It also watches for network changes (PF_ROUTE) and sleep/wake. Newly added and pending real-device verification; see [macOS full tunnel](#macos-full-tunnel-experimental).
+**Tunnel mode (macOS)** — the daemon creates a `utun` interface, installs split-default IPv4 routes plus IPv6 reject routes, sets DNS through `scutil`, and loads a `pf` kill switch in anchor `com.apple/250.pvpn`. It also watches for network changes (PF_ROUTE) and sleep/wake. Verified working on real hardware; see [macOS full tunnel](#macos-full-tunnel).
 
 **Proxy mode (Linux and macOS)** — the daemon runs WireGuard in userspace on a gVisor network stack (no OS network interface), and the SOCKS5/HTTP listeners dial out through that stack. The host's routes, DNS and firewall are never touched.
 
@@ -450,7 +450,7 @@ Both are owned `root:pvpn` and group-writable so members of the `pvpn` group
 
 ```toml
 [connection]
-mode = "tunnel"            # "tunnel" (Linux default) or "proxy" (macOS default; tunnel on macOS is experimental)
+mode = "tunnel"            # "tunnel" (default on Linux and macOS) or "proxy"
 
 [proxy]
 socks5_listen = "127.0.0.1:1080"

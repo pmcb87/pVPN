@@ -2,20 +2,16 @@ package config
 
 import (
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-func TestDefaultConfig_ProxyMode(t *testing.T) {
+func TestDefaultConfig_DefaultMode(t *testing.T) {
 	cfg := DefaultConfig()
 
-	wantMode := "tunnel"
-	if runtime.GOOS == "darwin" {
-		wantMode = "proxy"
-	}
-	if cfg.Connection.Mode != wantMode {
-		t.Errorf("default mode = %q, want %q", cfg.Connection.Mode, wantMode)
+	// Full tunnel is the default on both Linux and macOS (macOS M2 verified).
+	if cfg.Connection.Mode != "tunnel" {
+		t.Errorf("default mode = %q, want %q", cfg.Connection.Mode, "tunnel")
 	}
 	if cfg.Proxy.Socks5Listen != "127.0.0.1:1080" {
 		t.Errorf("default socks5_listen = %q, want %q", cfg.Proxy.Socks5Listen, "127.0.0.1:1080")
@@ -101,12 +97,8 @@ protocol = "stealth"
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	wantMode := "tunnel"
-	if runtime.GOOS == "darwin" {
-		wantMode = "proxy"
-	}
-	if cfg.Connection.Mode != wantMode {
-		t.Errorf("mode = %q, want default %q", cfg.Connection.Mode, wantMode)
+	if cfg.Connection.Mode != "tunnel" {
+		t.Errorf("mode = %q, want default %q", cfg.Connection.Mode, "tunnel")
 	}
 	if cfg.Proxy.Socks5Listen != "127.0.0.1:1080" {
 		t.Errorf("socks5_listen = %q, want default", cfg.Proxy.Socks5Listen)
