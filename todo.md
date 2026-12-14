@@ -16,7 +16,7 @@ Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `sock
 - [x] Netstack proxy tunnel (wireguard-go on `tun/netstack`, MTU 1420 / 1320 Stealth); exposes a netstack dialer. *(Task 1, commit b66f93b)*
 - [x] `TunnelConfig` gains MTU (+ DNS address); netstack tunnel satisfies the tunnel seam / exposes `Net` for dialing. *(Task 1)*
 - [x] SOCKS5 server (RFC 1928): no-auth, CONNECT + UDP ASSOCIATE, IPv4 + domain; IPv6 → `0x08`; BIND → `0x07`; dials via the `Dialer` interface. *(Task 2, commit 367ea67; netstack impl of Dialer lands in Task 9a)*
-- [ ] HTTP proxy: CONNECT tunnelling + absolute-URI forwarding; dials via netstack.
+- [x] HTTP proxy: CONNECT tunnelling + absolute-URI forwarding (keep-alive, 1xx/Expect, hop-by-hop); dials via the `Dialer`. *(Task 3, commit 5425287)*
 - [ ] DNS through tunnel (resolve domain targets at `10.2.0.1` / custom DNS, via netstack).
 - [ ] Connection `mode` = tunnel | proxy; proxy branch in `doConnect` (no Router/DNS/sysctl/KillSwitch; clear leftover KS + preboot on proxy start).
 - [ ] "Connected" check for proxy (§7.5): non-zero `last_handshake_time_sec` + a DNS probe through the tunnel; smart fallback WG→Stealth in the same 5s window.
