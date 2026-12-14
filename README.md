@@ -49,6 +49,8 @@ DE#905         DE     47%  P2P,Stream
 - Smart protocol selection (auto-detect best protocol/port)
 - Secure Core multi-hop (route through CH/IS/SE before exit)
 - Server filters (Tor, Streaming, P2P, Secure Core toggles)
+- **Profiles** — saved connection presets (target, filters, mode, protocol, ...) for one-key connect from the TUI or `pvpnctl connect --profile NAME`, plus optional auto-connect on daemon start. Works on Linux and macOS, in either connection mode
+- **Live stats** — Rx/Tx rate, latency, exit IP and (proxy mode) active proxied connections on the Status tab and in `pvpnctl status --json`
 - Port forwarding with automatic renewal (NAT-PMP)
 - Custom DNS (override Proton DNS via config)
 - SRP authentication with 2FA
@@ -265,12 +267,17 @@ pvpn
 pvpnctl connect fastest                 # uses [connection] mode (default: tunnel on Linux, proxy on macOS)
 pvpnctl connect DE --protocol stealth   # smart | wireguard | stealth
 pvpnctl connect fastest --mode proxy    # tunnel | proxy
+pvpnctl connect --profile work          # connect using a saved profile (see Profiles)
+pvpnctl profiles                        # list configured profiles (and any skipped with a warning)
 pvpnctl status
+pvpnctl status --json                   # full status as JSON, incl. live stats
 pvpnctl disconnect
 ```
 
 `pvpnctl connect` takes a server name, a country code, or `fastest` (the
-default), plus `--protocol` and `--mode`. Run `pvpnctl help` for the full list.
+default), plus `--protocol` and `--mode`. `--profile NAME` connects with a
+saved profile instead (it overrides the server/`--protocol`/`--mode`
+arguments). Run `pvpnctl help` for the full list.
 
 On first launch the TUI shows a login screen. After login, your session is saved and you go straight to the server list.
 
@@ -345,7 +352,9 @@ More in [docs/usage.md](docs/usage.md).
 | `1` | Status tab |
 | `2` | Servers tab |
 | `3` | Settings tab |
+| `4` | Profiles tab (list / connect / edit / delete) |
 | `Enter` | Select server / connect |
+| `S` | Save the current server selection and filters as a new profile (Servers tab) |
 | `d` | Disconnect |
 | `/` | Search servers |
 | `t` | Toggle Tor filter |
@@ -354,6 +363,87 @@ More in [docs/usage.md](docs/usage.md).
 | `c` | Toggle Secure Core filter |
 | `Esc` | Back |
 | `Ctrl+C` | Quit |
+
+### Profiles
+
+A profile is a saved connection preset: a target, optional server filters, and
+optional overrides for mode, protocol and a few features. Profiles work the
+same on Linux and macOS and in either connection mode. Define them as
+`[[profile]]` blocks in the config file, or manage them from the TUI Profiles
+tab (`4`: list, connect, edit, delete) — press `S` on the Servers tab to turn
+the current selection and filters into a new profile.
+
+```toml
+[connection]
+auto_connect = true                # existing setting: connect automatically when the daemon starts
+auto_connect_profile = "work"      # optional: use this profile for that auto-connect
+
+[[profile]]
+name = "work"
+target = "country:CH"
+filters = ["secure_core"]
+mode = "proxy"
+protocol = "stealth"
+netshield = 2
+
+[[profile]]
+name = "streaming-de"
+target = "city:DE/Frankfurt"
+filters = ["streaming"]
+```
+
+`name` and `target` are required. `target` is one of:
+
+| Target | Meaning |
+|---|---|
+| `fastest` | the best-scoring server overall |
+| `country:CC` | the best server in a country (two-letter code, e.g. `country:CH`) |
+| `city:CC/City` | the best server in a city (e.g. `city:DE/Frankfurt`) |
+| `server:NAME` | one specific server (e.g. `server:DE#905`) |
+
+The target is resolved to a concrete server at connect time using the same
+selection logic as `pvpnctl connect`, honouring `filters` (any of `p2p`,
+`secure_core`, `tor`, `streaming`). If the profile needs a server your plan
+does not include, the error says so, which is distinguished from "no server
+matches".
+
+Optional fields: `mode` (`tunnel` or `proxy`), `protocol` (`smart`,
+`wireguard` or `stealth`), `netshield` (`0`, `1` or `2`), `port_forwarding`
+and `killswitch` (tunnel mode only; ignored in proxy mode). **Any of these you
+leave out inherit your global setting** from Settings / `config.toml` at
+connect time. `filters` is not inherited: omitted means no filters.
+
+A malformed profile (unknown key, bad value, duplicate or missing name) is
+**skipped with a warning** — it never stops the daemon from starting and never
+affects your other profiles. `pvpnctl profiles` lists what loaded and shows
+the warnings for anything skipped; it reads the config directly, so it works
+even when the daemon is not running. `auto_connect_profile` only takes effect
+when `auto_connect = true`; it replaces the default "last country" auto-connect
+choice. If it names a profile that did not load or cannot be resolved, the
+daemon logs the error and does not auto-connect (it does not fall back).
+
+### Live stats
+
+While connected, the daemon tracks live stats and reports them in both tunnel
+and proxy mode, on Linux and macOS:
+
+- **Rx / Tx rate** (`rx_rate`, `tx_rate`) — bytes per second, averaged over
+  the last few transfer samples
+- **Latency** (`latency_ms`) — round-trip time of a DNS probe to the tunnel's
+  resolver
+- **Exit IP** (`exit_ip`) — the connected server's listed exit IP (read from
+  the server list; no external lookup is made)
+- **Proxied connections** (`proxy_active`) — number of open proxied
+  connections (proxy mode only)
+
+They appear on the TUI Status tab and in `pvpnctl status --json`, which prints
+the full daemon status as JSON (the stats above plus state, server, mode,
+byte counters, proxy addresses and so on). Fields with no value yet, such as a
+rate before the first samples, are omitted.
+
+```bash
+pvpnctl status --json | jq '{rx_rate, tx_rate, latency_ms, exit_ip}'
+```
 
 ### Settings
 

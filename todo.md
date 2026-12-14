@@ -2,13 +2,13 @@
 
 Living tracker for the macOS + proxy-mode + profiles work on `pmcb87/pVPN`.
 Design spec: `docs/superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md`.
-Last updated: 2026-12-14.
+Last updated: 2026-12-14 (M3 implementation complete).
 
 ## Status at a glance
 - **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
 - **M1 — proxy mode: ✅ implementation complete** (branch `feat/m1-proxy-mode`, not yet merged). All 16 plan tasks done + 4 macOS-completeness fixes (admin group, proxy default on macOS, `/etc/pvpn` purge, darwin release assets). Green on Linux + darwin (`-race`), lint clean, hermetic proxy E2E passing. Pending: final review → PR → merge. Real-device checks (G1/G2 + install dry-run) deferred to Patrick.
 - **M2 — native macOS full tunnel: ⬜ not started.**
-- **M3 — profiles + live stats: ⬜ not started.**
+- **M3 — profiles + live stats: ✅ implementation complete** (branch `feat/m3-profiles-and-stats`, not yet merged). All plan tasks 0–10 done. Green on darwin (both arches) + Linux container, `-race`, golangci-lint v2.12.2 clean on both GOOS, gofmt clean, `go mod tidy` no-op. Pending: final review → PR → merge, plus the real-device checks below.
 - **M4 — port forwarding in proxy mode: ⬜ not started.**
 
 ## M1 — proxy mode (SOCKS5/HTTP over in-process WireGuard on netstack)
@@ -36,7 +36,13 @@ utun tunnel, routes (§8.2), scutil DNS (§8.3), IPv6 blocking, pf kill switch (
 
 ## M3 — profiles + live stats (spec §9, §10)
 Saved connection profiles (one-key connect; skip-invalid-with-warning; paid second pass); richer live stats (rate averaging, latency probe); `pvpnctl status --json`.
-**Plan ready:** `docs/superpowers/plans/2026-12-14-m3-profiles-and-stats.md` (11 tasks). Mostly host-unit-testable (config round-trip/skip-warning, resolver with fake server lists, rate math, JSON); only the live latency probe + exit-IP match and interactive TUI need a connection/manual check. Lenient `[[profile]]` decode verified against BurntSushi/toml v1.6.0 (Primitive per profile + per-profile unknown-key scan; wrapper struct for Save round-trip). Two minor choices for Patrick: (1) "save as profile" key = `S`; (2) i18n uses `nav.profiles` + `settings.` prefixes to satisfy the existing parity regex (a dedicated `profiles.` prefix would need the regex extended).
+**Status: ✅ implementation complete (tasks 0–10)** on `feat/m3-profiles-and-stats`. Shipped: `[[profile]]` config + `[connection] auto_connect_profile` (lenient decode, skip-with-warning), server-resolving profile targets (`fastest` / `country:CC` / `city:CC/City` / `server:NAME`), `pvpnctl profiles` / `connect --profile NAME` / `status --json`, TUI Profiles tab (`4`) + save-as-profile (`S` on Servers), daemon-side live stats (Rx/Tx rate, latency, exit IP, proxy-active) on the Status tab. Docs in README (Profiles, Live stats, keys, CLI usage).
+**Plan:** `docs/superpowers/plans/2026-12-14-m3-profiles-and-stats.md` (11 tasks). Mostly host-unit-testable (config round-trip/skip-warning, resolver with fake server lists, rate math, JSON); only the live latency probe + exit-IP match and interactive TUI need a connection/manual check. Lenient `[[profile]]` decode verified against BurntSushi/toml v1.6.0 (Primitive per profile + per-profile unknown-key scan; wrapper struct for Save round-trip). 
+**Confirm-items for Patrick** (design calls resolved during the build; worth a quick confirm):
+- [ ] Save-as-profile keybinding is `S` (shift-S) on the Servers tab; the Profiles tab is `4`.
+- [ ] TUI profile strings use the `settings.` / `nav.` / `status.` / `servers.` i18n prefixes (the set the parity test recognises); no dedicated `profiles.` prefix, which would need the parity regex extended.
+- [ ] Two transient TUI strings are intentionally NOT translated yet (plain English): the delete-confirm prompt and the in-form validation messages (`name is required`, etc.). Possible follow-up to add en/de/fr keys.
+- [ ] Real-device / live-daemon manual checks still owed: TUI Profiles tab list/connect/edit/delete against a running daemon; Status tab live rates/latency/exit IP on a real connection (tunnel and proxy mode; exit IP vs a Secure Core server per G1(c)); save-as-profile round-trip (`S` -> appears in Profiles tab and `config.toml`); a deliberately malformed `[[profile]]` is skipped with a warning (daemon still starts, `pvpnctl profiles` shows it); boot auto-connect with `auto_connect_profile`.
 
 ## M4 — port forwarding in proxy mode (spec §11)
 NAT-PMP client with injectable UDP dialer; netstack inbound TCP/UDP relay to `127.0.0.1:P`; UDP NAT table (60s idle); status updates on port change.
