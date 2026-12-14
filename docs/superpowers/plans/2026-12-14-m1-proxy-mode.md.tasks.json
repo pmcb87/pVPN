@@ -1,0 +1,22 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-14-m1-proxy-mode.md",
+  "tasks": [
+    {"id": 1, "subject": "Task 1: Netstack proxy tunnel", "status": "pending"},
+    {"id": 2, "subject": "Task 2: Proxy Dialer interface + SOCKS5 server", "status": "pending"},
+    {"id": 3, "subject": "Task 3: HTTP proxy server", "status": "pending", "blockedBy": [2]},
+    {"id": 4, "subject": "Task 4: Proxy Server (listeners + lifecycle)", "status": "pending", "blockedBy": [2, 3]},
+    {"id": 5, "subject": "Task 5: Config — connection mode + [proxy] section", "status": "pending"},
+    {"id": 6, "subject": "Task 6: IPC — mode + proxy status fields", "status": "pending"},
+    {"id": 7, "subject": "Task 7: CLI --mode", "status": "pending", "blockedBy": [6]},
+    {"id": 8, "subject": "Task 8: TUI — mode setting + proxy status", "status": "pending", "blockedBy": [6]},
+    {"id": 9, "subject": "Task 9a: Connection — mode attribute + proxy connect path + connected-check", "status": "pending", "blockedBy": [1, 4]},
+    {"id": 10, "subject": "Task 9b: Connection — proxy server lifecycle, reconnect, teardown", "status": "pending", "blockedBy": [9, 5]},
+    {"id": 11, "subject": "Task 10: Daemon wiring", "status": "pending", "blockedBy": [10, 6, 5]},
+    {"id": 12, "subject": "Task 11: Hermetic proxy end-to-end test", "status": "pending", "blockedBy": [1, 4, 9]},
+    {"id": 13, "subject": "Task 12: Session key from kern.uuid on macOS", "status": "pending"},
+    {"id": 14, "subject": "Task 13: Real darwin default-route detection", "status": "pending"},
+    {"id": 15, "subject": "Task 14: launchd + install/uninstall macOS branch", "status": "pending"},
+    {"id": 16, "subject": "Task 15: Documentation — README, architecture, usage; todo upkeep", "status": "pending", "blockedBy": [11, 12]}
+  ],
+  "lastUpdated": "2026-12-14T00:00:00Z"
+}

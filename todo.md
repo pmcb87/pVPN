@@ -1,0 +1,61 @@
+# pVPN fork — TODO & ideas
+
+Living tracker for the macOS + proxy-mode + profiles work on `pmcb87/pVPN`.
+Design spec: `docs/superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md`.
+Last updated: 2026-12-14.
+
+## Status at a glance
+- **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
+- **M1 — proxy mode: 🚧 in progress** (branch `feat/m1-proxy-mode`). Planning → implementation.
+- **M2 — native macOS full tunnel: ⬜ not started.**
+- **M3 — profiles + live stats: ⬜ not started.**
+- **M4 — port forwarding in proxy mode: ⬜ not started.**
+
+## M1 — proxy mode (SOCKS5/HTTP over in-process WireGuard on netstack)
+Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `socks5h://` / HTTP.
+- [ ] Netstack proxy tunnel (wireguard-go on `tun/netstack`, MTU 1420 / 1320 Stealth); exposes a netstack dialer.
+- [ ] `TunnelConfig` gains MTU (+ DNS address); netstack tunnel satisfies the tunnel seam / exposes `Net` for dialing.
+- [ ] SOCKS5 server (RFC 1928): no-auth, CONNECT + UDP ASSOCIATE, IPv4 + domain; IPv6 → `0x08`; BIND → `0x07`; dials via netstack.
+- [ ] HTTP proxy: CONNECT tunnelling + absolute-URI forwarding; dials via netstack.
+- [ ] DNS through tunnel (resolve domain targets at `10.2.0.1` / custom DNS, via netstack).
+- [ ] Connection `mode` = tunnel | proxy; proxy branch in `doConnect` (no Router/DNS/sysctl/KillSwitch; clear leftover KS + preboot on proxy start).
+- [ ] "Connected" check for proxy (§7.5): non-zero `last_handshake_time_sec` + a DNS probe through the tunnel; smart fallback WG→Stealth in the same 5s window.
+- [ ] Failure behaviour (§7.6): tunnel down → SOCKS5 `0x01`, HTTP `502`; never fall back to direct; listeners stay bound while reconnecting.
+- [ ] Config: `[connection] mode`, `[proxy] socks5_listen` / `http_listen`; loopback-only validation (D12); "address in use" message (§12).
+- [ ] IPC `ConnectParams.Mode`; status gains `mode`, `proxy_socks5`, `proxy_http`.
+- [ ] CLI `pvpnctl connect --mode proxy|tunnel`.
+- [ ] TUI: Settings "Connection mode" toggle; Status shows mode + proxy section (`socks5h://` hint).
+- [ ] Darwin platform bits: real `hasDefaultRoute`/`WaitForDefaultRoute` (routing table); session key from `kern.uuid` (§6.5); launchd plist + `install.sh`/`uninstall.sh` macOS branch + log path (§6.4). (darwin `ForceCleanup`/sysctl already no-op from M0.)
+- [ ] Hermetic proxy E2E test (§14): two netstack wireguard-go devices via `conn/bindtest`; fake server TCP/UDP echo + DNS responder; drive real SOCKS5 + HTTP clients; cover connected-check and tunnel-down failures.
+- [ ] Docs: update README (macOS/proxy status + quickstart); `docs/architecture.md`; `docs/usage.md` (proxy setup, `socks5h://`).
+
+## M2 — native macOS full tunnel (spec §8)
+utun tunnel, routes (§8.2), scutil DNS (§8.3), IPv6 blocking, pf kill switch (§8.4), network-change/wake (§8.5), Stealth on utun, another-VPN conflict detection (§8.6), cleanup. Promote the M0-deferred interface shapes (`KillSwitchConfig`/`Verify()`, `NetEvents.Start(onChange,onWake)`).
+
+## M3 — profiles + live stats (spec §9, §10)
+Saved connection profiles (one-key connect; skip-invalid-with-warning; paid second pass); richer live stats (rate averaging, latency probe); `pvpnctl status --json`.
+
+## M4 — port forwarding in proxy mode (spec §11)
+NAT-PMP client with injectable UDP dialer; netstack inbound TCP/UDP relay to `127.0.0.1:P`; UDP NAT table (60s idle); status updates on port change.
+
+## Needs real-device / live verification (cannot be automated here — for Patrick)
+These require a real Proton account and root on macOS; staged but unverified by the autonomous build.
+- [ ] **G1** (start of M1): proxy mode, cert features, no local agent → (a) NetShield-2 domain blocked via `10.2.0.1`; (b) NAT-PMP returns a port on a P2P server; (c) Secure Core exit IP matches the listed exit IP. If (c) fails → go-vpn-lib dialer patch (§7.4).
+- [ ] **G2** (start of M2): root launchd daemon reaches `10.2.0.1` + LAN with no Local Network prompt; scutil keys make the tunnel resolver default.
+- [ ] **G3** (start of M2): `pfctl -E`/`-X` tokens + `com.apple/250.pvpn` anchor behave as in §8.4; killing non-tunnel states drops a live TCP connection.
+- [ ] Manual checklist (§14): connect/disconnect both modes; DNS + IPv6 leak checks; kill switch (Wi-Fi off; `pvpnd` killed); sleep/wake; Wi-Fi network switch; Stealth + smart fallback; reboot with auto-connect + KS marker. (Free-account check optional.)
+
+## Known issues / tech debt
+- [ ] Pre-existing data race: daemon signal handler reads `d.netMon`/`d.sleepMon` while `Run()` assigns them (predates M0; not exercised by current tests). Candidate for a hardening pass — guard with a mutex or set before installing the handler.
+
+## Ideas / later (spec §16 — out of current scope)
+- Per-app isolation on Linux (network namespaces, `pvpnctl exec`).
+- ProxyBridge integration on macOS (profiles that write ProxyBridge rules → per-app routing for GUI apps).
+- Running a full tunnel and a proxy simultaneously.
+- Closing the macOS boot-time kill-switch gap.
+- Live feature changes (NetShield etc.) on an active connection without reconnect.
+
+## Conventions
+- One feature branch + PR per milestone, into `pmcb87/pVPN` `main`. Merge when CI is green on both runners and reviews pass.
+- Every change keeps Linux behaviour identical unless explicitly intended; darwin stubs carry `// M1:`/`// M2:` successor notes.
+- Do NOT contact upstream `YourDoritos/pVPN` (per Patrick's decision 2026-12-14).
