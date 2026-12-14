@@ -44,11 +44,6 @@ const (
 	e2eDNSPort     = 53
 
 	e2eDomain = "echo.test" // resolved tunnel-side to e2eServerAddr
-
-	// settleDelay lets gVisor finish its asynchronous TCP teardown before the
-	// netstack devices are closed (see the teardown comment in newE2EHarness).
-	// Teardown over the in-memory binds takes microseconds; this is generous.
-	settleDelay = 300 * time.Millisecond
 )
 
 // e2eHarness holds the live tunnel + proxy under test.
@@ -216,13 +211,19 @@ func newE2EHarness(t *testing.T) *e2eHarness {
 		// netstack's netTun.Close (RemoveNIC + close(incomingPacket)) is not
 		// synchronized against a concurrent WriteNotify from such a goroutine,
 		// so closing a device while its stack still has in-flight packets is a
-		// data race (tun/netstack/tun.go). There is no exported stack.Wait, so
-		// let both stacks fall idle before closing the devices. Over the
-		// in-memory bindtest binds the exchange completes in microseconds and
-		// nothing is dropped (so there are no retransmits to reopen activity);
-		// a short bounded settle leaves gVisor with no pending writes, making
-		// the close race-free.
-		time.Sleep(settleDelay)
+		// data race (tun/netstack/tun.go). There is no exported stack.Wait.
+		//
+		// First stop WireGuard's persistent keepalive (interval=1 keeps bytes
+		// moving every second, so the tunnels never look idle), then wait for
+		// both devices' byte counters to go quiet instead of sleeping a fixed
+		// interval. A blind sleep is a timing gamble a slow or heavily-parallel
+		// CI runner loses; polling until genuinely idle drains gVisor's pending
+		// writes first, making the close race-free regardless of scheduling.
+		_ = cdev.IpcSet(fmt.Sprintf(
+			"public_key=%s\npersistent_keepalive_interval=0\n",
+			hex.EncodeToString(serverPub[:]),
+		))
+		waitDevicesQuiescent(t, cdev, sdev)
 		closeDeviceWithTimeout(t, cdev)
 		closeDeviceWithTimeout(t, sdev)
 	})
@@ -286,6 +287,73 @@ func closeDeviceWithTimeout(t *testing.T, dev *device.Device) {
 	case <-time.After(10 * time.Second):
 		t.Errorf("device.Close hung")
 	}
+}
+
+// deviceTransferred sums every rx_bytes and tx_bytes the device's UAPI reports
+// across all peers. It is a liveness proxy for the netstack behind the device:
+// while gVisor still has packets to push out (the WriteNotify path that races
+// netTun.Close), the device's tun reader keeps draining them and tx_bytes keeps
+// climbing, so a change between reads means the stack is not yet idle.
+func deviceTransferred(dev *device.Device) (int64, error) {
+	var buf strings.Builder
+	if err := dev.IpcGetOperation(&buf); err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, line := range strings.Split(buf.String(), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || (k != "rx_bytes" && k != "tx_bytes") {
+			continue
+		}
+		var n int64
+		_, _ = fmt.Sscanf(v, "%d", &n)
+		total += n
+	}
+	return total, nil
+}
+
+// waitDevicesQuiescent blocks until none of the devices has transferred any
+// bytes for a short stable window, or until a cap elapses. With keepalive off
+// and every connection closed, a quiet window means gVisor has finished its
+// asynchronous FIN/ACK exchanges and has no pending WriteNotify, so closing the
+// netstack devices will not race the unsynchronized close(incomingPacket) in
+// the pinned netstack. This replaces a fixed settle sleep, which gambles on
+// timing; polling until genuinely idle holds regardless of CI scheduling.
+func waitDevicesQuiescent(t *testing.T, devs ...*device.Device) {
+	t.Helper()
+	const (
+		pollInterval = 20 * time.Millisecond
+		stableNeeded = 5 // consecutive unchanged polls (~100ms with no traffic)
+		maxWait      = 5 * time.Second
+	)
+	last := make([]int64, len(devs))
+	for i, d := range devs {
+		last[i], _ = deviceTransferred(d)
+	}
+	stable := 0
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(pollInterval)
+		changed := false
+		for i, d := range devs {
+			cur, err := deviceTransferred(d)
+			if err != nil {
+				return // device already going away; nothing left to drain
+			}
+			if cur != last[i] {
+				changed = true
+			}
+			last[i] = cur
+		}
+		if changed {
+			stable = 0
+			continue
+		}
+		if stable++; stable >= stableNeeded {
+			return
+		}
+	}
+	t.Logf("waitDevicesQuiescent: tunnels still not idle after %s; closing anyway", maxWait)
 }
 
 // serveTCPEcho accepts connections and echoes bytes until the listener closes.
