@@ -643,7 +643,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol string) error {
 		}),
 	})
 
-	if err := conn.Connect(ctx, server, kp, cert, certFeatures, d.cfg.Connection.KillSwitch, protocol, d.cfg.DNS.CustomDNS); err != nil {
+	if err := conn.Connect(ctx, server, kp, cert, certFeatures, d.cfg.Connection.KillSwitch, protocol, d.cfg.DNS.CustomDNS, ""); err != nil {
 		return err
 	}
 

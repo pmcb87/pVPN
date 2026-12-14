@@ -2,11 +2,14 @@ package vpn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"sync"
 	"time"
+
+	"golang.zx2c4.com/wireguard/tun/netstack"
 
 	"github.com/YourDoritos/pvpn/internal/api"
 	"github.com/YourDoritos/pvpn/internal/network"
@@ -66,15 +69,20 @@ type Connection struct {
 
 	wg         Tunnel
 	stealthMgr Tunnel
-	routes     Router
-	ks         KillSwitch
-	la         *LocalAgent
-	portFwd    *PortForwarder
-	sysctl     *sysctlHardener // F-10: ARP/LAN leak defenses
-	info       ConnectionInfo
-	protocol   string // "wireguard" or "stealth"
-	onState    func(State)
-	onLog      func(string)
+	// proxyTun is the netstack tunnel used by proxy mode. It is non-nil
+	// only while connected in proxy mode, and is also stored in wg or
+	// stealthMgr so Stats() and teardown() work unchanged.
+	proxyTun *netstackTunnel
+	routes   Router
+	ks       KillSwitch
+	la       *LocalAgent
+	portFwd  *PortForwarder
+	sysctl   *sysctlHardener // F-10: ARP/LAN leak defenses
+	info     ConnectionInfo
+	protocol string // "wireguard" or "stealth"
+	mode     string // "", "tunnel" (host tunnel) or "proxy" (netstack + local proxy)
+	onState  func(State)
+	onLog    func(string)
 
 	// Reconnection state
 	reconnect       bool
@@ -84,6 +92,7 @@ type Connection struct {
 	lastKillSwitch  bool
 	lastProtocol    string
 	lastCustomDNS   []string
+	lastMode        string
 
 	// lastKeyPair / lastCert are the credentials the live tunnel was
 	// built with. Proton certificates are valid for 7 days and are not
@@ -161,13 +170,32 @@ func (c *Connection) Protocol() string {
 	return c.protocol
 }
 
+// Mode returns the connection mode: "" or "tunnel" for the host tunnel,
+// "proxy" for the netstack + local proxy path.
+func (c *Connection) Mode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.mode
+}
+
+// currentNet returns the netstack handle for the live proxy tunnel, or nil
+// when there is no proxy tunnel (tunnel mode, or not connected).
+func (c *Connection) currentNet() *netstack.Net {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.proxyTun != nil {
+		return c.proxyTun.Net()
+	}
+	return nil
+}
+
 // Connect establishes a VPN connection to the given server.
 // On ANY failure, all partially-created resources are torn down so the
 // host network is never left in a broken state.
 //
 // Protocol can be "wireguard", "stealth", or "smart".
 // Smart mode tries WireGuard first, then falls back to stealth on failure.
-func (c *Connection) Connect(ctx context.Context, server *api.LogicalServer, kp *api.KeyPair, cert *api.CertificateResponse, certFeatures api.CertificateFeatures, enableKillSwitch bool, protocol string, customDNS []string) error {
+func (c *Connection) Connect(ctx context.Context, server *api.LogicalServer, kp *api.KeyPair, cert *api.CertificateResponse, certFeatures api.CertificateFeatures, enableKillSwitch bool, protocol string, customDNS []string, mode string) error {
 	c.setState(StateConnecting)
 
 	// Store connection params for reconnection
@@ -177,6 +205,8 @@ func (c *Connection) Connect(ctx context.Context, server *api.LogicalServer, kp 
 	c.lastKillSwitch = enableKillSwitch
 	c.lastProtocol = protocol
 	c.lastCustomDNS = customDNS
+	c.mode = mode
+	c.lastMode = mode
 	c.mu.Unlock()
 
 	var err error
@@ -244,6 +274,13 @@ func (c *Connection) connectWithProtocol(ctx context.Context, server *api.Logica
 
 // doConnect does the actual connection work. Caller handles cleanup on error.
 func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, kp *api.KeyPair, cert *api.CertificateResponse, certFeatures api.CertificateFeatures, enableKillSwitch bool, protocol string, customDNS []string, laTimeouts ...time.Duration) error {
+	c.mu.RLock()
+	mode := c.mode
+	c.mu.RUnlock()
+	if mode == "proxy" {
+		return c.doConnectProxy(ctx, server, kp, cert, protocol, customDNS, laTimeouts...)
+	}
+
 	// Find best physical server
 	ps := server.BestServer()
 	if ps == nil {
@@ -509,6 +546,219 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 	}
 
 	return nil
+}
+
+// doConnectProxy brings up the userspace netstack tunnel used by proxy
+// mode. Unlike tunnel mode it installs no kill switch, sysctl hardening,
+// routes, DNS backend, local agent, or port forwarding: all traffic is
+// carried in-process and dialed through the netstack, so there is nothing
+// on the host to protect or clean up. "Connected" is determined by a
+// WireGuard handshake plus a DNS probe through the tunnel rather than by
+// the Local Agent. Caller handles cleanup on error.
+func (c *Connection) doConnectProxy(ctx context.Context, server *api.LogicalServer, kp *api.KeyPair, cert *api.CertificateResponse, protocol string, customDNS []string, laTimeouts ...time.Duration) error {
+	ps := server.BestServer()
+	if ps == nil {
+		return fmt.Errorf("no online physical server for %s", server.Name)
+	}
+	if ps.EntryIP == "" {
+		return fmt.Errorf("physical server %s has no entry IP", ps.Domain)
+	}
+
+	// Proxy mode carries all traffic in-process through the netstack, so
+	// there is no host kill switch to install. Clear any leftover kill
+	// switch (runtime table + Linux preboot) so it can't block the tunnel's
+	// handshake, and leave c.ks nil.
+	clearLeftoverKillSwitch()
+
+	// Build the in-tunnel DNS resolver list the same way tunnel mode does;
+	// the netstack resolver uses these. Keep them as strings for the
+	// TunnelConfig.DNS field. The netstack tunnel is IPv4-only (local addr
+	// 10.2.0.2, allowed_ip 0.0.0.0/0), so an IPv6 resolver is unreachable
+	// through it and would fail the connected-check DNS probe even on a
+	// healthy tunnel — filter to IPv4 only.
+	var dnsStrings []string
+	for _, addr := range customDNS {
+		if ip := net.ParseIP(addr); ip != nil && ip.To4() != nil {
+			dnsStrings = append(dnsStrings, ip.String())
+		}
+	}
+	if len(dnsStrings) == 0 {
+		dnsStrings = []string{defaultTunnelDNS}
+	}
+
+	// Build the netstack tunnel for the requested protocol.
+	if protocol == "stealth" {
+		// Fetch client config for the correct stealth TCP port.
+		stealthPort := stealth.DefaultStealthPort
+		clientCfg, err := c.client.GetClientConfig(ctx)
+		if err == nil && len(clientCfg.DefaultPorts.WireGuard.TCP) > 0 {
+			stealthPort = clientCfg.DefaultPorts.WireGuard.TCP[0]
+		}
+
+		tun, err := newNetstackTunnel("stealth", c.onLog)
+		if err != nil {
+			return err
+		}
+		cfg := &TunnelConfig{
+			PrivateKey: kp.WireGuardPrivateKey,
+			PublicKey:  ps.X25519PublicKey,
+			ServerIP:   ps.EntryIP,
+			Port:       stealthPort,
+			Address:    DefaultVPNAddress,
+			DNS:        dnsStrings,
+			Protocol:   "stealth",
+		}
+		if err := tun.Up(cfg); err != nil {
+			tun.Close()
+			return fmt.Errorf("bring up stealth proxy tunnel: %w", err)
+		}
+		c.mu.Lock()
+		c.stealthMgr = tun
+		c.proxyTun = tun
+		c.mu.Unlock()
+	} else {
+		tun, err := newNetstackTunnel("wireguard", c.onLog)
+		if err != nil {
+			return err
+		}
+		cfg := &TunnelConfig{
+			PrivateKey: kp.WireGuardPrivateKey,
+			PublicKey:  ps.X25519PublicKey,
+			Endpoint:   fmt.Sprintf("%s:51820", ps.EntryIP),
+			Address:    DefaultVPNAddress,
+			DNS:        dnsStrings,
+			Protocol:   "wireguard",
+		}
+		if err := tun.Up(cfg); err != nil {
+			tun.Close()
+			return fmt.Errorf("bring up wireguard proxy tunnel: %w", err)
+		}
+		c.mu.Lock()
+		c.wg = tun
+		c.proxyTun = tun
+		c.mu.Unlock()
+	}
+
+	// Connected-check: a non-zero WireGuard handshake plus a DNS lookup
+	// through the tunnel, instead of the Local Agent that tunnel mode uses.
+	// Smart mode passes 5s for the wireguard probe and 15s for stealth,
+	// identical to tunnel mode.
+	timeout := 15 * time.Second
+	if len(laTimeouts) > 0 && laTimeouts[0] > 0 {
+		timeout = laTimeouts[0]
+	}
+	if err := c.waitProxyConnected(ctx, timeout); err != nil {
+		return fmt.Errorf("proxy connect: %w", err)
+	}
+
+	// Success — mirror the tunnel-mode Success block.
+	var entryCountry string
+	if server.IsSecureCore() {
+		entryCountry = server.EntryCountry
+	}
+	c.mu.Lock()
+	c.lastKeyPair = kp
+	c.lastCert = cert
+	c.info = ConnectionInfo{
+		ServerName:    server.Name,
+		ServerIP:      ps.EntryIP,
+		ServerCountry: server.ExitCountry,
+		EntryCountry:  entryCountry,
+		ConnectedAt:   time.Now(),
+		State:         StateConnected,
+	}
+	c.mu.Unlock()
+
+	if c.onState != nil {
+		c.onState(StateConnected)
+	}
+
+	return nil
+}
+
+// proxyProbeHost is resolved through the tunnel's DNS to confirm the tunnel
+// is actually carrying traffic (the lookup also drives the first handshake).
+var proxyProbeHost = "proton.me"
+
+// waitProxyConnected blocks until the tunnel has a non-zero WireGuard
+// handshake AND a DNS lookup through the tunnel succeeds, or the timeout
+// elapses.
+func (c *Connection) waitProxyConnected(ctx context.Context, timeout time.Duration) error {
+	c.mu.RLock()
+	tun := c.proxyTun
+	c.mu.RUnlock()
+	if tun == nil {
+		return errors.New("proxy tunnel not initialized")
+	}
+	n := tun.Net()
+	if n == nil {
+		return errors.New("proxy tunnel has no network stack")
+	}
+	return waitProxyReady(ctx, timeout,
+		func() (time.Time, error) {
+			st, err := tun.Stats()
+			if err != nil {
+				return time.Time{}, err
+			}
+			return st.LastHandshake, nil
+		},
+		func(pctx context.Context) error {
+			_, err := n.LookupContextHost(pctx, proxyProbeHost)
+			return err
+		})
+}
+
+// waitProxyReady is the testable core of the proxy connected-check. It polls
+// on a short ticker until the deadline: each iteration it runs the DNS probe
+// (which drives the WireGuard handshake) with a sub-timeout, and succeeds
+// once the probe returns no error AND handshake reports a non-zero time. A
+// probe failing before the handshake completes is expected, so it keeps
+// trying until the deadline. It returns promptly on ctx cancellation.
+func waitProxyReady(ctx context.Context, timeout time.Duration, handshake func() (time.Time, error), probe func(context.Context) error) error {
+	deadline := time.Now().Add(timeout)
+	deadlineTimer := time.NewTimer(timeout)
+	defer deadlineTimer.Stop()
+
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	ready := func() bool {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		probeTimeout := remaining
+		if probeTimeout > 2*time.Second {
+			probeTimeout = 2 * time.Second
+		}
+		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+		if err := probe(pctx); err != nil {
+			return false
+		}
+		hs, err := handshake()
+		if err != nil {
+			return false
+		}
+		return !hs.IsZero()
+	}
+
+	// Try immediately, then on each tick until the deadline.
+	if ready() {
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadlineTimer.C:
+			return fmt.Errorf("tunnel did not establish within %s", timeout)
+		case <-ticker.C:
+			if ready() {
+				return nil
+			}
+		}
+	}
 }
 
 // SetKillSwitch enables or disables the kill switch on a live connection.
@@ -1094,6 +1344,13 @@ func (c *Connection) teardown(keepKillSwitch ...bool) error {
 		c.wg = nil
 		c.mu.Unlock()
 	}
+
+	// The proxy tunnel is the same object already closed via c.wg or
+	// c.stealthMgr above; just drop the reference. Safe in tunnel mode
+	// where proxyTun is already nil.
+	c.mu.Lock()
+	c.proxyTun = nil
+	c.mu.Unlock()
 
 	// Revert sysctl hardening last — after the tunnel interface is
 	// gone — so there is no window where the kernel accepts ARP for
