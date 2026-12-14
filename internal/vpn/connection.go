@@ -12,7 +12,6 @@ import (
 	"github.com/YourDoritos/pvpn/internal/api"
 	"github.com/YourDoritos/pvpn/internal/network"
 	"github.com/YourDoritos/pvpn/internal/stealth"
-	"github.com/vishvananda/netlink"
 )
 
 // State represents the VPN connection state.
@@ -98,17 +97,6 @@ type Connection struct {
 
 	// Wake channel — poked by daemon on system resume to skip backoff
 	wakeCh chan struct{}
-}
-
-// tunnelLink returns the netlink.Link for whichever tunnel is active.
-func (c *Connection) tunnelLink() netlink.Link {
-	if c.stealthMgr != nil {
-		return c.stealthMgr.Link()
-	}
-	if c.wg != nil {
-		return c.wg.Link()
-	}
-	return nil
 }
 
 // tunnelIfIndex returns the interface index for whichever tunnel is active.
@@ -340,7 +328,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 	c.mu.Unlock()
 
 	// Step 1: Create tunnel (kernel WireGuard or stealth WireGuard-over-TLS)
-	var tunnelLink netlink.Link
+	var tunnelName string
 	var tunnelIfIndex int
 
 	if protocol == "stealth" {
@@ -366,7 +354,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		c.mu.Lock()
 		c.stealthMgr = sm
 		c.mu.Unlock()
-		tunnelLink = sm.Link()
+		tunnelName = sm.InterfaceName()
 		tunnelIfIndex = sm.IfIndex()
 	} else {
 		wg, err := NewWireGuardManager()
@@ -386,14 +374,14 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		c.mu.Lock()
 		c.wg = wg
 		c.mu.Unlock()
-		tunnelLink = wg.Link()
+		tunnelName = wg.InterfaceName()
 		tunnelIfIndex = wg.IfIndex()
 	}
 
 	// Step 2: Set up fwmark-based policy routing
-	routes := NewRouteManager(tunnelLink, serverIP)
+	routes := NewRouteManager()
 	routes.SetOnLog(c.onLog)
-	if err := routes.Up(); err != nil {
+	if err := routes.Up(tunnelName, serverIP); err != nil {
 		return fmt.Errorf("setup routes: %w", err)
 	}
 	c.mu.Lock()
@@ -623,7 +611,7 @@ func (c *Connection) RefreshLANSnapshot() {
 	if routes == nil {
 		return
 	}
-	routes.RefreshLANSnapshot()
+	routes.RefreshLAN()
 }
 
 // monitorConnection watches the WireGuard handshake and triggers

@@ -135,6 +135,9 @@ func (m *StealthManager) IfIndex() int {
 	return m.ifIndex
 }
 
+// InterfaceName returns the TUN interface name.
+func (m *StealthManager) InterfaceName() string { return InterfaceName }
+
 // Link returns the netlink.Link for the TUN interface.
 func (m *StealthManager) Link() netlink.Link {
 	return m.link

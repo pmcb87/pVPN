@@ -150,6 +150,9 @@ func (m *WireGuardManager) IfIndex() int {
 	return m.ifIndex
 }
 
+// InterfaceName returns the tunnel interface name.
+func (m *WireGuardManager) InterfaceName() string { return InterfaceName }
+
 // Link returns the netlink.Link for the WireGuard interface.
 func (m *WireGuardManager) Link() netlink.Link {
 	return m.link
