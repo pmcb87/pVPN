@@ -6,7 +6,7 @@ Last updated: 2026-12-14.
 
 ## Status at a glance
 - **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
-- **M1 — proxy mode: 🚧 in progress** (branch `feat/m1-proxy-mode`). Planning → implementation.
+- **M1 — proxy mode: ✅ implementation complete** (branch `feat/m1-proxy-mode`, not yet merged). All 16 plan tasks done + 4 macOS-completeness fixes (admin group, proxy default on macOS, `/etc/pvpn` purge, darwin release assets). Green on Linux + darwin (`-race`), lint clean, hermetic proxy E2E passing. Pending: final review → PR → merge. Real-device checks (G1/G2 + install dry-run) deferred to Patrick.
 - **M2 — native macOS full tunnel: ⬜ not started.**
 - **M3 — profiles + live stats: ⬜ not started.**
 - **M4 — port forwarding in proxy mode: ⬜ not started.**
@@ -45,7 +45,7 @@ These require a real Proton account and root on macOS; staged but unverified by 
 - [ ] **G2** (start of M2): root launchd daemon reaches `10.2.0.1` + LAN with no Local Network prompt; scutil keys make the tunnel resolver default.
 - [ ] **G3** (start of M2): `pfctl -E`/`-X` tokens + `com.apple/250.pvpn` anchor behave as in §8.4; killing non-tunnel states drops a live TCP connection.
 - [ ] Manual checklist (§14): connect/disconnect both modes; DNS + IPv6 leak checks; kill switch (Wi-Fi off; `pvpnd` killed); sleep/wake; Wi-Fi network switch; Stealth + smart fallback; reboot with auto-connect + KS marker. (Free-account check optional.)
-- [ ] **macOS install dry-run** (Task 14, not runnable in the autonomous build): `sudo ./install.sh` on macOS loads the `com.pvpn.pvpnd` LaunchDaemon and `pvpnd` starts (check `/Library/Logs/pvpn/pvpnd.log`); the daemon creates `/var/run/pvpn/` and the CLI/TUI can reach the socket (socket-permission/Local-Network behaviour = part of G2); `sudo ./uninstall.sh` cleanly bootouts + removes. Needs a real release that publishes `*-darwin-*` assets + the plist at the tag, OR a `make install`-from-source macOS path (not yet added — see idea below).
+- [ ] **macOS install dry-run** (Tasks 14 + macOS fixes, not runnable in the autonomous build): `sudo ./install.sh` on macOS loads the `com.pvpn.pvpnd` LaunchDaemon and `pvpnd` starts (check `/Library/Logs/pvpn/pvpnd.log`); confirm the daemon starts cleanly now that it uses the built-in `admin` group (no `pvpn` group needed) and no longer crash-loops; the daemon creates `/var/run/pvpn/` and an admin user's CLI/TUI can reach the socket (`root:admin 0660` — socket/Local-Network behaviour = part of G2); a fresh config defaults to **proxy** mode so the first connect works without `--mode`; `sudo ./uninstall.sh` cleanly bootouts + removes. The release workflow now publishes `*-darwin-*` assets, so the one-liner works once a release is cut from these commits; a `make install`-from-source macOS path is still not added (see idea below).
 
 ## Known issues / tech debt
 - [ ] Pre-existing data race: daemon signal handler reads `d.netMon`/`d.sleepMon` while `Run()` assigns them (predates M0; not exercised by current tests). Candidate for a hardening pass — guard with a mutex or set before installing the handler.
