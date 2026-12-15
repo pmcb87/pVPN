@@ -86,6 +86,7 @@ type Connection struct {
 	ks              KillSwitch
 	la              *LocalAgent
 	portFwd         *PortForwarder
+	portRelay       *proxy.Relay
 	sysctl          *sysctlHardener // F-10: ARP/LAN leak defenses
 	info            ConnectionInfo
 	protocol        string // "wireguard" or "stealth"
@@ -789,6 +790,48 @@ func (c *Connection) doConnectProxy(ctx context.Context, server *api.LogicalServ
 		c.onState(StateConnected)
 	}
 
+	// Port forwarding (proxy mode): obtain a port via NAT-PMP driven THROUGH
+	// the netstack (the gateway 10.2.0.1 is unreachable from the host here),
+	// and relay inbound traffic for that port to the user's local app. Rebuilt
+	// per tunnel — reconnect and smart fallback replace proxyTun — so stop any
+	// previous instances before creating new ones bound to the current netstack.
+	if c.lastCertFeats.PortForwarding {
+		c.mu.Lock()
+		oldFwd := c.portFwd
+		oldRelay := c.portRelay
+		c.portFwd = nil
+		c.portRelay = nil
+		tun := c.proxyTun
+		c.mu.Unlock()
+		if oldFwd != nil {
+			oldFwd.Stop()
+		}
+		if oldRelay != nil {
+			oldRelay.Stop()
+		}
+
+		n := tun.Net()
+		localV4 := tun.LocalV4()
+		relayLog := c.onLog
+		rel := proxy.NewRelay(nsListener{n: n, localV4: localV4}, proxy.HostDialerFunc(net.Dial), relayLog)
+		tr := netstackNATPMP{dial: nsNATPMPDialer{n: n, localV4: localV4}, timeout: natPMPTimeout}
+		pf := NewPortForwarderWithTransport(c.onLog, tr)
+		pf.SetOnPort(func(p uint16, _ string) {
+			if err := rel.Retarget(p); err != nil && c.onLog != nil {
+				c.onLog(fmt.Sprintf("port-forward relay retarget %d: %v", p, err))
+			}
+		})
+		// Prime once in case a grant landed before SetOnPort was registered.
+		if err := rel.Retarget(pf.Port()); err != nil && c.onLog != nil {
+			c.onLog(fmt.Sprintf("port-forward relay retarget %d: %v", pf.Port(), err))
+		}
+
+		c.mu.Lock()
+		c.portFwd = pf
+		c.portRelay = rel
+		c.mu.Unlock()
+	}
+
 	return nil
 }
 
@@ -1389,6 +1432,8 @@ func (c *Connection) teardown(keepKillSwitch ...bool) error {
 	c.mu.Lock()
 	pf := c.portFwd
 	c.portFwd = nil
+	rel := c.portRelay
+	c.portRelay = nil
 	la := c.la
 	ks := c.ks
 	routes := c.routes
@@ -1409,9 +1454,13 @@ func (c *Connection) teardown(keepKillSwitch ...bool) error {
 
 	var firstErr error
 
-	// Stop port forwarding first (it uses the tunnel)
+	// Stop port forwarding first (it uses the tunnel), then the relay — so no
+	// new port is reported into a relay that's going away.
 	if pf != nil {
 		pf.Stop()
+	}
+	if rel != nil {
+		rel.Stop()
 	}
 
 	// Reverse order: local agent -> kill switch -> DNS -> routes -> tunnel
@@ -1515,6 +1564,19 @@ func (c *Connection) ForwardedProtocols() string {
 		return c.portFwd.Protocols()
 	}
 	return ""
+}
+
+// PortForwardLocalStatus reports the proxy-mode relay's local-delivery
+// health (proxy.StatusRelaying / StatusNoLocalListener), or "" when there
+// is no relay (tunnel mode, or no port forwarding).
+func (c *Connection) PortForwardLocalStatus() string {
+	c.mu.RLock()
+	rel := c.portRelay
+	c.mu.RUnlock()
+	if rel == nil {
+		return ""
+	}
+	return rel.LocalStatus()
 }
 
 func (c *Connection) setState(state State) {
