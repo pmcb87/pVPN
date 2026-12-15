@@ -50,16 +50,17 @@ func (s State) String() string {
 
 // ConnectionInfo holds details about the active connection.
 type ConnectionInfo struct {
-	ServerName     string
-	ServerIP       string
-	ServerCountry  string
-	EntryCountry   string // Non-empty for Secure Core connections
-	ExitIP         string // Connected server's listed exit IP; may differ from the observed public IP for Secure Core
-	ConnectedAt    time.Time
-	State          State
-	ForwardedPort  uint16
-	ForwardedProto string // "TCP+UDP", "UDP", or "" when unmapped
-	LastError      error
+	ServerName       string
+	ServerIP         string
+	ServerCountry    string
+	EntryCountry     string // Non-empty for Secure Core connections
+	ExitIP           string // Connected server's listed exit IP; may differ from the observed public IP for Secure Core
+	ConnectedAt      time.Time
+	State            State
+	ForwardedPort    uint16
+	ForwardedProto   string // "TCP+UDP", "UDP", or "" when unmapped
+	PortForwardLocal string // proxy relay health: "relaying", "no-local-listener", or "" (tunnel/none)
+	LastError        error
 }
 
 // Connection manages the full VPN connection lifecycle.
@@ -161,6 +162,9 @@ func (c *Connection) Info() ConnectionInfo {
 	if c.portFwd != nil {
 		info.ForwardedPort = c.portFwd.Port()
 		info.ForwardedProto = c.portFwd.Protocols()
+	}
+	if c.portRelay != nil {
+		info.PortForwardLocal = c.portRelay.LocalStatus()
 	}
 	return info
 }

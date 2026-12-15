@@ -576,6 +576,7 @@ func (d *Daemon) cmdStatus() *ipc.Response {
 			// more and could tear across a mapping lapsing.
 			data.ForwardedPort = info.ForwardedPort
 			data.ForwardedProto = info.ForwardedProto
+			data.PortForwardLocal = info.PortForwardLocal
 		}
 		d.mu.RLock()
 		data.Protocol = d.conn.Protocol()

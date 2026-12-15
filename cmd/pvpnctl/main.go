@@ -141,6 +141,19 @@ func cmdStatus(client *ipc.Client) {
 		fmt.Printf("Duration: %s\n", formatDuration(status.Duration))
 		fmt.Printf("Upload:   %s\n", formatBytes(status.TxBytes))
 		fmt.Printf("Download: %s\n", formatBytes(status.RxBytes))
+		if status.ForwardedPort != 0 {
+			line := fmt.Sprintf("Port fwd: %d", status.ForwardedPort)
+			if status.ForwardedProto != "" {
+				line += " (" + status.ForwardedProto + ")"
+			}
+			switch status.PortForwardLocal {
+			case "relaying":
+				line += " — relaying to 127.0.0.1:" + fmt.Sprint(status.ForwardedPort)
+			case "no-local-listener":
+				line += " — nothing listening on 127.0.0.1:" + fmt.Sprint(status.ForwardedPort)
+			}
+			fmt.Printf("%s\n", line)
+		}
 		if status.Mode == "proxy" {
 			fmt.Println()
 			fmt.Println("Proxy:")
