@@ -42,6 +42,37 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exec sudo "$SELF" "$@"
 fi
 
+# --- Diagnostics: capture the blocked state BEFORE clearing anything, so we can
+# see which teardown steps the daemon skipped (pf anchor still loaded? marker
+# still present? reject routes? scutil DNS keys?). Appended to a debug log and
+# echoed to the terminal. ---
+DEBUG_LOG="/Users/patrickmcbreen/Projects/protonvpn-cli/pvpn-recover-debug.log"
+{
+  echo "===================================================================="
+  echo "pvpn-recover DEBUG  $(date '+%Y-%m-%d %H:%M:%S')"
+  echo "-- pvpnd process --"
+  pgrep -lx pvpnd || echo "   pvpnd NOT running"
+  echo "-- kill-switch marker ($MARKER) --"
+  ls -la "$MARKER" 2>&1 || echo "   marker ABSENT (ClearPrebootKillSwitch ran)"
+  echo "-- pf status --"
+  pfctl -s info 2>&1 | grep -i '^Status:' || echo "   (pfctl -s info failed)"
+  echo "-- pf kill-switch anchor rules ($ANCHOR) --"
+  anchor_rules="$(pfctl -a "$ANCHOR" -sr 2>&1)"
+  if [[ -n "$anchor_rules" ]]; then echo "$anchor_rules"; else echo "   (anchor EMPTY — kill switch already flushed)"; fi
+  echo "-- pVPN IPv4 split-default routes --"
+  netstat -rn -f inet 2>/dev/null | grep -E '(^|[[:space:]])(0\.0\.0\.0/1|128\.0\.0\.0/1)' || echo "   (none — removeLeftoverRoutes ran or utun gone)"
+  echo "-- pVPN IPv6 reject routes --"
+  netstat -rn -f inet6 2>/dev/null | grep -E '::/1|8000::/1' || echo "   (none)"
+  echo "-- pVPN scutil DNS keys --"
+  printf 'show State:/Network/Service/pvpn/DNS\n' | scutil 2>&1 | head -4
+  echo "-- default route / reachability --"
+  route -n get default 2>&1 | grep -E 'gateway:|interface:' || echo "   (no default route)"
+  ping -c1 -t2 1.1.1.1 >/dev/null 2>&1 && echo "   ping 1.1.1.1 OK (network NOT blocked)" || echo "   ping 1.1.1.1 FAILS (network blocked)"
+  echo "===================================================================="
+} 2>&1 | tee -a "$DEBUG_LOG"
+chmod 0644 "$DEBUG_LOG" 2>/dev/null || true
+echo
+
 echo "pvpn-recover (macOS): restoring networking…"
 
 # 1. Stop the daemon (graceful, then force). Killing pvpnd drops the utun, which

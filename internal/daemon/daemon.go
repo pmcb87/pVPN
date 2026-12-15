@@ -217,26 +217,78 @@ func (d *Daemon) Run(socketPath string) error {
 }
 
 // Stop shuts down the daemon.
-func (d *Daemon) Stop() {
-	d.cancel()
-	d.sleepMon.Stop()
-	d.netMon.Stop()
-	if d.listener != nil {
-		d.listener.Close()
+// gracefulStopTimeout bounds each wedge-prone step of Stop (stopping the
+// monitors, and the best-effort VPN teardown). A monitor goroutine stuck
+// mid-callback (observed on-device when network events thrash), or a Local Agent
+// close over a dead tunnel, must never delay shutdown.
+const gracefulStopTimeout = 5 * time.Second
+
+// runBounded runs fn in a goroutine and waits up to d for it to return. It
+// reports true if fn finished in time, false if it timed out; a timed-out fn is
+// left running (abandoned), which is acceptable during shutdown — the process
+// exits moments later. Split out so the bound is unit-tested without a daemon.
+func runBounded(d time.Duration, fn func()) bool {
+	done := make(chan struct{})
+	go func() {
+		fn()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
+}
+
+func (d *Daemon) Stop() {
+	// Restore the host network FIRST — before cancelling the daemon context,
+	// which prompts go-vpn-lib's Local Agent to close its TLS connection through
+	// cgo. Over a wedged tunnel (e.g. after a sleep/wake thrash) that close can
+	// crash the whole process, and a crash in any goroutine takes down the
+	// program — so if we tore down first, shutdown could exit with the pf kill
+	// switch still loaded and the host network stranded until a reboot. That was
+	// observed on-device repeatedly: the fix is this ordering. Flushing the kill
+	// switch and reverting routes/DNS up front means the network is back no
+	// matter what the teardown below does. ForceCleanup leaves the pf anchor up
+	// while the marker is present (fail closed) and removes the routes + DNS
+	// keys; ShutdownKillSwitch then flushes the anchor and clears the marker
+	// unconditionally (covering a switch re-applied at start, owned by no
+	// Connection). Both are fast, non-blocking exec/syscalls. No-op on Linux.
+	vpn.ForceCleanup()
+	vpn.ShutdownKillSwitch()
+	log.Printf("shutdown: host network restored")
+
+	d.cancel()
+
+	// Stop the monitors (bounded — a wake/net-change callback stuck mid-flight
+	// can wedge monitor.Stop's wg.Wait).
+	runBounded(gracefulStopTimeout, func() {
+		d.sleepMon.Stop()
+		d.netMon.Stop()
+		if d.listener != nil {
+			d.listener.Close()
+		}
+	})
+
+	// Graceful VPN teardown, best effort: bounded (a Local Agent close over a
+	// dead tunnel can hang) and panic-guarded. The network is already restored,
+	// so if this hangs or panics the host stays online; on a healthy tunnel it
+	// closes the Local Agent and WireGuard device cleanly. A cgo crash here can
+	// still abort the process, but only after the network is already back.
 	d.mu.RLock()
 	conn := d.conn
 	d.mu.RUnlock()
 	if conn != nil {
-		conn.Disconnect()
+		runBounded(gracefulStopTimeout, func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("shutdown: VPN teardown panicked (network already restored): %v", r)
+				}
+			}()
+			conn.Disconnect()
+		})
 	}
-	vpn.ForceCleanup()
-	// Clean daemon shutdown must leave no kill switch behind: nothing would be
-	// left to manage or clear it. conn.Disconnect() above already tears down a
-	// Connection-owned switch, but a switch re-applied at start
-	// (ReapplyKillSwitchIfPersisted) is not owned by any Connection, so clear
-	// the pf anchor unconditionally here. No-op on Linux.
-	vpn.ShutdownKillSwitch()
 }
 
 func (d *Daemon) signalSessionReady() {
