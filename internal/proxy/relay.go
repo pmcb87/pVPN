@@ -45,8 +45,22 @@ type relayGen struct {
 	udp       net.PacketConn
 	cancel    context.CancelFunc
 	done      <-chan struct{} // ctx.Done()
-	wg        sync.WaitGroup  // accept-loop + udp-serve (+ Task 4 sweeper/readers); NOT per-conn handleTCP
+	wg        sync.WaitGroup  // accept-loop + udp-serve + udp sweeper/readers; NOT per-conn handleTCP
 	closeOnce sync.Once
+
+	// natMu guards the per-generation UDP NAT table. It is a NEW mutex, distinct
+	// from Relay.mu: generation goroutines never touch Relay.mu, so the drain of
+	// an old generation can never deadlock against the lifecycle lock.
+	natMu sync.Mutex
+	nat   map[string]*udpFlow // keyed by inbound peer addr String(); initialised by serveUDP
+}
+
+// udpFlow is one peer's UDP relay state: a host-side socket to the local app and
+// the last time this flow saw traffic (for idle eviction). Fields are guarded by
+// the owning generation's natMu, except host's I/O methods which are concurrent.
+type udpFlow struct {
+	host net.Conn  // connected socket from hd.Dial("udp", "127.0.0.1:port")
+	last time.Time // last activity (inbound datagram or host reply); under natMu
 }
 
 // closeListeners releases the bound port immediately (even before the serving
@@ -218,13 +232,150 @@ func (r *Relay) serveTCP(g *relayGen) {
 	}
 }
 
-// serveUDP is a Task-4 stub. It holds the UDP port bound until the generation
-// is cancelled, but relays nothing yet. Task 4 replaces this body with the
-// datagram relay (per-flow NAT table keyed by the inbound remote address,
-// swept on r.udpIdle).
+// serveUDP relays inbound datagrams. Each distinct remote peer that sends to the
+// tunnel-side UDP port gets its own host-side socket to 127.0.0.1:<port> (the NAT
+// table); replies route back to that peer and idle flows are swept. It reads from
+// g.udp in a single goroutine until the listener is closed, then tears down every
+// flow (closing each host socket makes its reader goroutine exit).
 func (r *Relay) serveUDP(g *relayGen) {
 	defer g.wg.Done()
-	<-g.done
+
+	// Initialise the table under natMu so the natSize test accessor, which reads
+	// it under natMu, is race-free regardless of ordering.
+	g.natMu.Lock()
+	g.nat = map[string]*udpFlow{}
+	g.natMu.Unlock()
+
+	g.wg.Add(1)
+	go r.sweepUDP(g)
+
+	buf := make([]byte, 64*1024)
+	for {
+		n, peer, err := g.udp.ReadFrom(buf)
+		if err != nil {
+			break // listener closed by closeListeners
+		}
+		r.handleUDP(g, peer, buf[:n])
+	}
+
+	// Listener closed: close every host socket and clear the map. Closing a
+	// host socket makes its udpReader's Read error out, so the reader exits.
+	g.natMu.Lock()
+	for k, flow := range g.nat {
+		_ = flow.host.Close()
+		delete(g.nat, k)
+	}
+	g.natMu.Unlock()
+}
+
+// handleUDP relays one inbound datagram from peer to the local app, creating the
+// peer's flow (and its reader goroutine) on first sight. Called serially from
+// serveUDP's read loop. The host dial happens OUTSIDE natMu so I/O never blocks
+// the sweeper or other flows.
+func (r *Relay) handleUDP(g *relayGen, peer net.Addr, payload []byte) {
+	key := peer.String()
+
+	g.natMu.Lock()
+	flow, ok := g.nat[key]
+	g.natMu.Unlock()
+
+	if !ok {
+		host, err := r.hd.Dial("udp", fmt.Sprintf("127.0.0.1:%d", g.port))
+		if err != nil {
+			// UDP connect never fails for "no local listener"; a real error here
+			// is unusual. Log and drop the datagram without touching status.
+			r.logf("relay: udp dial 127.0.0.1:%d: %v", g.port, err)
+			return
+		}
+		g.natMu.Lock()
+		if existing, dup := g.nat[key]; dup {
+			// A flow was created while we dialed unlocked; use it, drop the extra.
+			g.natMu.Unlock()
+			_ = host.Close()
+			flow = existing
+		} else {
+			// peer from ReadFrom is a freshly allocated *net.UDPAddr per call, so
+			// retaining it across the reader goroutine is safe.
+			flow = &udpFlow{host: host, last: time.Now()}
+			g.nat[key] = flow
+			g.wg.Add(1)
+			go r.udpReader(g, peer, flow)
+			g.natMu.Unlock()
+			// First datagram relayed: we are relaying. (UDP never yields
+			// StatusNoLocalListener — connect can't detect a missing listener.)
+			r.setStatus(StatusRelaying)
+		}
+	}
+
+	g.natMu.Lock()
+	flow.last = time.Now()
+	g.natMu.Unlock()
+
+	if _, err := flow.host.Write(payload); err != nil {
+		r.logf("relay: udp write 127.0.0.1:%d: %v", g.port, err)
+	}
+}
+
+// udpReader forwards the local app's replies on flow.host back to peer through
+// the tunnel. It exits when flow.host read errors (closed by the sweeper on
+// eviction or by serveUDP teardown).
+func (r *Relay) udpReader(g *relayGen, peer net.Addr, flow *udpFlow) {
+	defer g.wg.Done()
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := flow.host.Read(buf)
+		if n > 0 {
+			if _, werr := g.udp.WriteTo(buf[:n], peer); werr != nil {
+				return // tunnel UDP socket closed
+			}
+			g.natMu.Lock()
+			flow.last = time.Now()
+			g.natMu.Unlock()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// sweepUDP evicts flows idle beyond r.udpIdle. Closing an evicted flow's host
+// socket makes its reader exit and drops it from the generation's wg. Exits on
+// generation cancellation.
+func (r *Relay) sweepUDP(g *relayGen) {
+	defer g.wg.Done()
+	ticker := time.NewTicker(r.udpIdle)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-g.done:
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		g.natMu.Lock()
+		for k, flow := range g.nat {
+			if now.Sub(flow.last) > r.udpIdle {
+				_ = flow.host.Close()
+				delete(g.nat, k)
+			}
+		}
+		g.natMu.Unlock()
+	}
+}
+
+// natSize reports the current generation's UDP flow count. Test-only. It takes
+// r.mu only to read the generation pointer, releases it, then takes natMu — it
+// never holds both at once, so it cannot deadlock against the lifecycle lock.
+func (r *Relay) natSize() int {
+	r.mu.Lock()
+	g := r.gen
+	r.mu.Unlock()
+	if g == nil {
+		return 0
+	}
+	g.natMu.Lock()
+	defer g.natMu.Unlock()
+	return len(g.nat)
 }
 
 // handleTCP relays one inbound connection to the local app. It is deliberately

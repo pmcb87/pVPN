@@ -56,6 +56,12 @@ func (f *fakeNetListener) lastTCPAddr() string {
 	return f.tcpAddr
 }
 
+func (f *fakeNetListener) lastUDPAddr() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.udpAddr
+}
+
 // startEchoApp starts a real loopback listener that, for each connection,
 // replies "ack:"+data for every chunk it reads until the peer closes. It stands
 // in for the user's local app.
@@ -267,6 +273,102 @@ func TestRelay_Retarget_Same_IsNoop(t *testing.T) {
 
 	if addr1 != addr2 {
 		t.Fatalf("same-port Retarget rebound listener: %q -> %q", addr1, addr2)
+	}
+}
+
+// startUDPEchoApp starts a real loopback UDP listener that echoes "uack:"+data
+// back to whichever peer sent each datagram. It stands in for the user's local
+// UDP app. Returns its address.
+func startUDPEchoApp(t *testing.T) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("udp echo listen: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	go func() {
+		buf := make([]byte, 64*1024)
+		for {
+			n, peer, err := pc.ReadFrom(buf)
+			if n > 0 {
+				_, _ = pc.WriteTo(append([]byte("uack:"), buf[:n]...), peer)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+func TestRelay_UDP_PerPeerNATAndReplies(t *testing.T) {
+	defer withTimeout(t, 5*time.Second)()
+
+	echoAddr := startUDPEchoApp(t)
+	nl := &fakeNetListener{}
+	// Dial the UDP echo app for "udp"; the same seam serves TCP too.
+	hd := HostDialerFunc(func(network, _ string) (net.Conn, error) { return net.Dial(network, echoAddr) })
+	rel := NewRelay(nl, hd, nil)
+	t.Cleanup(rel.Stop)
+
+	// Short idle timeout so eviction is observable; set BEFORE Retarget.
+	rel.udpIdle = 200 * time.Millisecond
+
+	if err := rel.Retarget(51820); err != nil {
+		t.Fatalf("Retarget: %v", err)
+	}
+
+	tunAddr, err := net.ResolveUDPAddr("udp", nl.lastUDPAddr())
+	if err != nil {
+		t.Fatalf("resolve tunnel udp addr %q: %v", nl.lastUDPAddr(), err)
+	}
+
+	// Two distinct client UDP sockets = two peers.
+	p1, err := net.DialUDP("udp", nil, tunAddr)
+	if err != nil {
+		t.Fatalf("peer1 dial: %v", err)
+	}
+	t.Cleanup(func() { _ = p1.Close() })
+	p2, err := net.DialUDP("udp", nil, tunAddr)
+	if err != nil {
+		t.Fatalf("peer2 dial: %v", err)
+	}
+	t.Cleanup(func() { _ = p2.Close() })
+	_ = p1.SetDeadline(time.Now().Add(testTimeout))
+	_ = p2.SetDeadline(time.Now().Add(testTimeout))
+
+	if _, err := p1.Write([]byte("p1")); err != nil {
+		t.Fatalf("peer1 write: %v", err)
+	}
+	if _, err := p2.Write([]byte("p2")); err != nil {
+		t.Fatalf("peer2 write: %v", err)
+	}
+
+	// Each peer must receive ONLY its own echo (per-peer NAT isolation).
+	readOne := func(name string, c *net.UDPConn, want string) {
+		t.Helper()
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(c, got); err != nil {
+			t.Fatalf("%s read: %v", name, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s relayed = %q, want %q", name, got, want)
+		}
+	}
+	readOne("peer1", p1, "uack:p1")
+	readOne("peer2", p2, "uack:p2")
+
+	if s := rel.LocalStatus(); s != StatusRelaying {
+		t.Fatalf("LocalStatus = %q, want %q", s, StatusRelaying)
+	}
+
+	// Stop sending: idle flows are swept beyond rel.udpIdle.
+	deadline := time.Now().Add(2 * time.Second)
+	for rel.natSize() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("UDP flows not evicted: natSize=%d", rel.natSize())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
