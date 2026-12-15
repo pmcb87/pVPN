@@ -138,11 +138,17 @@ func (d *Daemon) Run(socketPath string) error {
 	// internal/vpn/preboot.go and api.Client.SetPinnedAPIIPs.
 	if pinned := vpn.LoadPinnedAPIIPs(); len(pinned) > 0 {
 		d.client.SetPinnedAPIIPs(pinned)
-		log.Printf("Pinned %d Proton API IP(s) from %s", len(pinned), "/var/lib/pvpn/api-ips.txt")
+		// Report the real per-OS path (DataDir differs on macOS vs Linux);
+		// the literal Linux path here used to mislead macOS logs.
+		log.Printf("Pinned %d Proton API IP(s) from %s", len(pinned), filepath.Join(config.DataDir(), "api-ips.txt"))
 	}
 
 	// Clean up any stale VPN state from a previous daemon instance
 	vpn.ForceCleanup()
+
+	// Re-apply a persisted kill switch (macOS boot marker). No-op on Linux,
+	// where the systemd preboot unit owns boot-time re-apply.
+	vpn.ReapplyKillSwitchIfPersisted()
 
 	// Monitor system suspend/resume to trigger VPN reconnection on wake
 	d.sleepMon = newSleepMonitor(d.onSystemWake)
@@ -212,6 +218,12 @@ func (d *Daemon) Stop() {
 		conn.Disconnect()
 	}
 	vpn.ForceCleanup()
+	// Clean daemon shutdown must leave no kill switch behind: nothing would be
+	// left to manage or clear it. conn.Disconnect() above already tears down a
+	// Connection-owned switch, but a switch re-applied at start
+	// (ReapplyKillSwitchIfPersisted) is not owned by any Connection, so clear
+	// the pf anchor unconditionally here. No-op on Linux.
+	vpn.ShutdownKillSwitch()
 }
 
 func (d *Daemon) signalSessionReady() {
@@ -652,6 +664,13 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string) err
 		})
 	})
 	conn.OnLog(func(msg string) {
+		// Record every connection message in the daemon log (and so in
+		// --log-file), not only in the IPC event stream. Without this the
+		// per-step connect messages (protocol selection, routes, DNS, Local
+		// Agent) are visible only to an attached TUI and never land in the
+		// log, which makes field diagnosis of a bring-up that "connects" but
+		// carries no traffic impossible.
+		log.Printf("%s", msg)
 		d.broadcast(&ipc.Event{
 			Type: "log",
 			Data: ipc.MarshalData(ipc.LogData{Message: msg}),

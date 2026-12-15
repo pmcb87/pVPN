@@ -4,7 +4,11 @@
 /pvpnctl
 /conntest
 /screenshot
+/routetest
 *.exe
+
+# Dev logs (e.g. pvpnd --log-file)
+*.log
 
 # Internal planning docs
 .planning/

@@ -12,6 +12,9 @@ const (
 	osSocketGroup = "admin"
 
 	// osDefaultConnectionMode is the connection mode of a fresh config. The
-	// host tunnel is not implemented on macOS yet, so default to proxy.
-	osDefaultConnectionMode = "proxy"
+	// macOS full tunnel (M2) is now verified working on real hardware —
+	// utun/pf routes, in-tunnel DNS, kill switch, clean teardown — so a fresh
+	// config defaults to the full tunnel, matching Linux. Proxy mode stays
+	// available via `mode = "proxy"` / `--mode proxy`.
+	osDefaultConnectionMode = "tunnel"
 )

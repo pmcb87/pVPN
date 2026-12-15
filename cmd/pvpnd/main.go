@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/YourDoritos/pvpn/internal/api"
@@ -60,8 +61,23 @@ func printHelp() {
 	fmt.Println("  PVPN_USERAGENT  Override the User-Agent header sent to the API")
 	fmt.Println()
 	fmt.Println("Options:")
-	fmt.Println("  -v, --version   Print version and exit")
-	fmt.Println("  -h, --help      Show this help message")
+	fmt.Println("  --log-file <path>  Also write daemon logs to <path> (appends)")
+	fmt.Println("  -v, --version      Print version and exit")
+	fmt.Println("  -h, --help         Show this help message")
+}
+
+// logFilePath returns the value of the --log-file flag from the args, or ""
+// when it is absent. It accepts both "--log-file PATH" and "--log-file=PATH".
+func logFilePath() string {
+	for i, a := range os.Args {
+		if a == "--log-file" && i+1 < len(os.Args) {
+			return os.Args[i+1]
+		}
+		if v, ok := strings.CutPrefix(a, "--log-file="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func run() error {
@@ -71,6 +87,22 @@ func run() error {
 
 	log.SetPrefix("pvpnd: ")
 	log.SetFlags(log.Ltime)
+
+	// Optional --log-file mirrors all daemon logs to a file (handy during
+	// development so the output can be tailed without a pipe). Logs still go
+	// to stderr as well.
+	if lf := logFilePath(); lf != "" {
+		f, err := os.OpenFile(lf, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return fmt.Errorf("open --log-file %s: %w", lf, err)
+		}
+		// Make it readable even if the file pre-existed with a tighter mode
+		// (OpenFile's perm only applies on create). The log carries operational
+		// detail (servers, IPs, events) but no secrets — this is a dev flag.
+		_ = f.Chmod(0o644)
+		log.SetOutput(io.MultiWriter(os.Stderr, f))
+		log.Printf("logging to %s", lf)
+	}
 
 	if err := config.EnsureSystemDirs(); err != nil {
 		return fmt.Errorf("setup directories: %w", err)

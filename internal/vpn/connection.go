@@ -465,6 +465,26 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		tunnelIfIndex = tun.IfIndex()
 	}
 
+	// Step 1.5: Now that the utun exists, widen the kill switch to permit
+	// egress ON the tunnel interface. The step-0 Enable ran before the utun
+	// existed, so its pf ruleset has no `pass out on <utun>`; without this,
+	// `block drop out quick all` would drop every in-tunnel packet (DNS to
+	// 10.2.0.1 included) before wireguard-go can encrypt it, and the handshake
+	// / Local Agent below would time out. Implemented only by the macOS kill
+	// switch (darwinKillSwitch.SetTunnelInterface); on Linux the nftables
+	// ruleset already allows the fixed interface name, so the type assertion is
+	// false and this is a no-op.
+	if enableKillSwitch {
+		c.mu.RLock()
+		ks := c.ks
+		c.mu.RUnlock()
+		if setter, ok := ks.(interface{ SetTunnelInterface(string) error }); ok {
+			if err := setter.SetTunnelInterface(tunnelName); err != nil {
+				return fmt.Errorf("kill switch: allow tunnel interface %s: %w", tunnelName, err)
+			}
+		}
+	}
+
 	// Step 2: Set up fwmark-based policy routing
 	routes := newRouter(c.onLog)
 	if err := routes.Up(tunnelName, serverIP); err != nil {
