@@ -1,0 +1,13 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-15-richer-tui-tier1.md",
+  "tasks": [
+    {"id": 1, "subject": "Task 1: ntcharts dependency + chart wrapper", "status": "pending"},
+    {"id": 2, "subject": "Task 2: rate-history ring buffer + rateFromDelta (pure)", "status": "pending"},
+    {"id": 3, "subject": "Task 3: state-aware footer + i18n keys", "status": "pending"},
+    {"id": 4, "subject": "Task 4: wire footer into app.go; height accounting; remove per-card Status help", "status": "pending", "blockedBy": [3]},
+    {"id": 5, "subject": "Task 5: integrate rate-history into StatusModel", "status": "pending", "blockedBy": [2, 4]},
+    {"id": 6, "subject": "Task 6: theme additions + connected dashboard render", "status": "pending", "blockedBy": [1, 5]},
+    {"id": 7, "subject": "Task 7: docs + screenshot", "status": "pending", "blockedBy": [6]}
+  ],
+  "lastUpdated": "2026-12-15T00:00:00Z"
+}
