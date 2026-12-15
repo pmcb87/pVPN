@@ -1,0 +1,15 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-14-m4-port-forwarding-proxy.md",
+  "tasks": [
+    {"id": 1, "subject": "Task 1: portforward.go — injectable NAT-PMP transport + onPort callback", "status": "pending"},
+    {"id": 2, "subject": "Task 2: Minimal RFC-6886 NAT-PMP client over an injectable PacketConn", "status": "pending", "blockedBy": [1]},
+    {"id": 3, "subject": "Task 3: Relay core + TCP + lifecycle (internal/proxy)", "status": "pending"},
+    {"id": 4, "subject": "Task 4: Relay UDP + per-peer NAT table", "status": "pending", "blockedBy": [3]},
+    {"id": 5, "subject": "Task 5: Netstack adapters (nsListener + NAT-PMP dialer)", "status": "pending", "blockedBy": [2, 3]},
+    {"id": 6, "subject": "Task 6: Wire NAT-PMP + relay into doConnectProxy", "status": "pending", "blockedBy": [1, 2, 3, 4, 5]},
+    {"id": 7, "subject": "Task 7: Hermetic E2E — NAT-PMP over netstack + proxy inbound relay", "status": "pending", "blockedBy": [5, 6]},
+    {"id": 8, "subject": "Task 8: Surface relay status (IPC -> daemon -> CLI -> TUI -> i18n)", "status": "pending", "blockedBy": [6]},
+    {"id": 9, "subject": "Task 9: Documentation + close out M4", "status": "pending", "blockedBy": [8]}
+  ],
+  "lastUpdated": "2026-12-14T00:00:00Z"
+}
