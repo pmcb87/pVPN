@@ -66,7 +66,7 @@ type UIConfig struct {
 }
 
 type ConnectionConfig struct {
-	Mode        string `toml:"mode"`         // "tunnel" or "proxy"; default is tunnel on Linux, proxy on macOS
+	Mode        string `toml:"mode"`         // "tunnel" or "proxy"; default is tunnel on both Linux and macOS
 	Protocol    string `toml:"protocol"`     // "wireguard" | "stealth"
 	DefaultPort int    `toml:"default_port"` // 51820
 	KillSwitch  bool   `toml:"killswitch"`
