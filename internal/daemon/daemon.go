@@ -217,25 +217,64 @@ func (d *Daemon) Run(socketPath string) error {
 }
 
 // Stop shuts down the daemon.
+// gracefulStopTimeout bounds the graceful part of Stop (stopping the monitors
+// and disconnecting). A monitor goroutine stuck mid-callback (observed on-device
+// when network events thrash), or a Local Agent close over a dead tunnel, must
+// never block the network-restoring cleanup that follows.
+const gracefulStopTimeout = 5 * time.Second
+
+// runBounded runs fn in a goroutine and waits up to d for it to return. It
+// reports true if fn finished in time, false if it timed out; a timed-out fn is
+// left running (abandoned), which is acceptable during shutdown — the process
+// exits moments later. Split out so the bound is unit-tested without a daemon.
+func runBounded(d time.Duration, fn func()) bool {
+	done := make(chan struct{})
+	go func() {
+		fn()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
 func (d *Daemon) Stop() {
 	d.cancel()
-	d.sleepMon.Stop()
-	d.netMon.Stop()
-	if d.listener != nil {
-		d.listener.Close()
+
+	// Stopping the monitors and disconnecting can wedge: a monitor goroutine
+	// stuck mid-callback (monitor.Stop blocks on wg.Wait until the callback
+	// returns), or a Local Agent close over a dead tunnel. Bound them so they
+	// can never block the network-restoring cleanup below. The one guarantee a
+	// shutdown MUST keep is that the host network is restored — a daemon that
+	// exits with the pf kill switch still loaded strands the machine until a
+	// reboot.
+	if !runBounded(gracefulStopTimeout, func() {
+		d.sleepMon.Stop()
+		d.netMon.Stop()
+		if d.listener != nil {
+			d.listener.Close()
+		}
+		d.mu.RLock()
+		conn := d.conn
+		d.mu.RUnlock()
+		if conn != nil {
+			conn.Disconnect()
+		}
+	}) {
+		log.Printf("shutdown: graceful teardown did not finish within %v; forcing network restore", gracefulStopTimeout)
 	}
-	d.mu.RLock()
-	conn := d.conn
-	d.mu.RUnlock()
-	if conn != nil {
-		conn.Disconnect()
-	}
+
+	// Always restore the network, even if the bounded section above timed out.
+	// These are fast, non-blocking exec/syscalls. ForceCleanup removes leftover
+	// routes + the pvpn DNS keys (it leaves the pf anchor alone while the
+	// kill-switch marker is present — fail closed); ShutdownKillSwitch then
+	// flushes the pf anchor and clears the on-disk marker unconditionally, so a
+	// switch re-applied at start (ReapplyKillSwitchIfPersisted) — owned by no
+	// Connection — is cleared too. No-op on Linux.
 	vpn.ForceCleanup()
-	// Clean daemon shutdown must leave no kill switch behind: nothing would be
-	// left to manage or clear it. conn.Disconnect() above already tears down a
-	// Connection-owned switch, but a switch re-applied at start
-	// (ReapplyKillSwitchIfPersisted) is not owned by any Connection, so clear
-	// the pf anchor unconditionally here. No-op on Linux.
 	vpn.ShutdownKillSwitch()
 }
 
