@@ -113,10 +113,43 @@ func (la *LocalAgent) WaitConnected(timeout time.Duration) error {
 	}
 }
 
-// Close shuts down the Local Agent connection.
+// localAgentCloseTimeout bounds LocalAgent.Close. go-vpn-lib's
+// AgentConnection.Close can block indefinitely when the tunnel is already
+// wedged (it TLS-closes to the Local Agent at 10.2.0.1 over that very tunnel,
+// with no deadline). teardown() closes the Local Agent BEFORE it flushes the
+// kill switch, so a hung close strands the host network behind the kill switch
+// until a reboot. Bounding the close lets teardown proceed to the flush.
+const localAgentCloseTimeout = 2 * time.Second
+
+// Close shuts down the Local Agent connection. It never blocks the caller for
+// longer than localAgentCloseTimeout: a close that does not return in time is
+// abandoned (the connection dies with the tunnel moments later anyway), so a
+// hung close can no longer deadlock teardown before the kill switch is cleared.
 func (la *LocalAgent) Close() {
-	if la.conn != nil {
-		la.conn.Close()
+	la.mu.RLock()
+	conn := la.conn
+	la.mu.RUnlock()
+	if conn == nil {
+		return
+	}
+	closeWithTimeout(func() { conn.Close() }, localAgentCloseTimeout)
+}
+
+// closeWithTimeout runs fn in a goroutine and waits up to d for it to return.
+// It reports true if fn finished in time, false if it timed out; a timed-out fn
+// is left running (abandoned) and the caller proceeds without it. Split out so
+// the timeout behaviour is unit-tested without a live Local Agent connection.
+func closeWithTimeout(fn func(), d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		fn()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 
