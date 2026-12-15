@@ -15,6 +15,7 @@ For how it works internally, see [architecture.md](architecture.md).
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
 [Pointing apps at the proxy](#pointing-apps-at-the-proxy) ·
+[Port forwarding](#port-forwarding) ·
 [Checking status](#checking-status) · [Settings](#settings) ·
 [The config file](#the-config-file) · [Troubleshooting](#troubleshooting) ·
 [Uninstall](#uninstall)
@@ -284,6 +285,46 @@ listeners stay open during reconnects, so apps recover on their own once the
 tunnel is back. Apps *not* configured to use the proxy are unaffected, and not
 protected either: proxy mode has no kill switch.
 
+## Port forwarding
+
+Enable **Port Forwarding** in the TUI Settings tab, or set
+`[features] port_forwarding = true` (a paid Proton plan with NAT-PMP is
+required), then connect to a server that supports it (P2P servers). pVPN gets an
+inbound port from Proton and renews it automatically. This works in **both**
+tunnel and proxy mode:
+
+- **Tunnel mode** — inbound traffic reaches the host directly on the forwarded
+  port, as before. No relay is involved.
+- **Proxy mode** — pVPN obtains the port *through the tunnel* (NAT-PMP driven
+  via the netstack) and **relays inbound traffic to your local app on
+  `127.0.0.1:<port>`** — TCP per connection and UDP per peer. Point your app at
+  that port, listening on localhost, exactly as you would in tunnel mode.
+
+Find the port with `pvpnctl status` (or the TUI Status tab):
+
+```console
+$ pvpnctl status
+...
+Port fwd: 51820 (TCP+UDP) — relaying to 127.0.0.1:51820
+```
+
+The hint after the port reflects your local side:
+
+- `— relaying to 127.0.0.1:<port>` — a local app is bound to the port and pVPN
+  is delivering inbound traffic to it.
+- `— nothing listening on 127.0.0.1:<port>` — no local app is bound yet; start
+  your app and point it at that port.
+
+> **qBittorrent / BitTorrent clients (proxy mode).** The relay delivers inbound
+> peers from the host loopback, so your client sees **every inbound peer as
+> `127.0.0.1`**. Enable **"Allow multiple connections from the same IP address"**
+> (qBittorrent: Options → Advanced), or peers get collapsed into one connection.
+
+Limitations: IPv4 only; the relay is specific to **proxy mode** (in tunnel mode
+inbound reaches the host directly, so there is nothing to relay); and the
+Proton-assigned port can change on reconnect — the relay retargets to the new
+port automatically, so re-check `pvpnctl status` after a reconnect.
+
 ## Checking status
 
 ```console
@@ -333,8 +374,9 @@ applies to a live tunnel-mode connection).
   proxy mode it is **n/a**: there is no host kill switch, and the toggle has no
   effect on a proxy connection.
 - **VPN Accelerator**, **Moderate NAT**, **NetShield**: requested through the
-  connection certificate in both modes. **Port Forwarding** (NAT-PMP) is a
-  tunnel-mode feature in this release.
+  connection certificate in both modes. **Port Forwarding** (NAT-PMP) also works
+  in both modes; in proxy mode the forwarded port is relayed to your local app
+  on `127.0.0.1:<port>` (see [Port forwarding](#port-forwarding)).
 - **DNS** (`[dns] custom_dns`): custom resolvers. In proxy mode they are queried
   through the tunnel (IPv4 servers only). Custom DNS bypasses NetShield.
 - **Language**: follows the system locale unless overridden.

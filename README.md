@@ -51,7 +51,7 @@ DE#905         DE     47%  P2P,Stream
 - Server filters (Tor, Streaming, P2P, Secure Core toggles)
 - **Profiles** — saved connection presets (target, filters, mode, protocol, ...) for one-key connect from the TUI or `pvpnctl connect --profile NAME`, plus optional auto-connect on daemon start. Works on Linux and macOS, in either connection mode
 - **Live stats** — Rx/Tx rate, latency, exit IP and (proxy mode) active proxied connections on the Status tab and in `pvpnctl status --json`
-- Port forwarding with automatic renewal (NAT-PMP)
+- Port forwarding with automatic renewal (NAT-PMP) — in **both** tunnel and proxy mode; in proxy mode pVPN relays the inbound port to your local app on `127.0.0.1` (see [Port forwarding](#port-forwarding))
 - Custom DNS (override Proton DNS via config)
 - SRP authentication with 2FA
 - Session persists across restarts (no re-login)
@@ -492,6 +492,43 @@ rate before the first samples, are omitted.
 pvpnctl status --json | jq '{rx_rate, tx_rate, latency_ms, exit_ip}'
 ```
 
+### Port forwarding
+
+Enable **Port Forwarding** (Settings tab, or `[features] port_forwarding = true`)
+on a paid plan to get an inbound port from Proton via NAT-PMP. It now works in
+**both** tunnel and proxy mode:
+
+- **Tunnel mode** — inbound traffic reaches the host directly on the forwarded
+  port, as before. No relay is involved.
+- **Proxy mode** — pVPN obtains the port *through the tunnel* and **relays
+  inbound traffic to your local app on `127.0.0.1:<port>`**. Point your app
+  (e.g. a BitTorrent client) at that port, listening on localhost, exactly as in
+  tunnel mode.
+
+Either way, use the port shown by `pvpnctl status` / the TUI Status tab:
+
+```console
+$ pvpnctl status
+...
+Port fwd: 51820 (TCP+UDP) — relaying to 127.0.0.1:51820
+```
+
+The hint after the port tells you whether a local app is bound to it:
+`— relaying to 127.0.0.1:<port>` means pVPN is delivering inbound traffic to it;
+`— nothing listening on 127.0.0.1:<port>` means no local app is bound to that
+port yet, so start/point your app at it.
+
+> [!IMPORTANT]
+> **qBittorrent / BitTorrent clients in proxy mode.** Because the relay delivers
+> inbound peers from the host loopback, your client sees **every inbound peer as
+> `127.0.0.1`**. Turn on **"Allow multiple connections from the same IP address"**
+> (qBittorrent: Options → Advanced), or peers get collapsed into a single
+> connection.
+
+Limitations: IPv4 only; the relay applies to **proxy mode** only (in tunnel mode
+inbound reaches the host directly, so no relay is needed); and the Proton-assigned
+port can change on reconnect — the relay retargets to the new port automatically.
+
 ### Settings
 
 Toggle features from the settings tab -- changes apply on next connection:
@@ -500,7 +537,7 @@ Toggle features from the settings tab -- changes apply on next connection:
 - **Kill Switch** -- block all traffic if VPN drops (tunnel mode only, Linux and macOS; n/a in proxy mode)
 - **VPN Accelerator** -- split TCP for faster throughput
 - **Moderate NAT** -- deterministic NAT (useful for gaming/P2P)
-- **Port Forwarding** -- get an inbound port (displayed in status tab)
+- **Port Forwarding** -- get an inbound port (NAT-PMP), displayed in the status tab; works in tunnel and proxy mode (in proxy mode it is relayed to `127.0.0.1:<port>` — see [Port forwarding](#port-forwarding))
 - **NetShield** -- block malware, ads, and trackers at DNS level
 - **Language** -- English, German (Deutsch) or French (Français). By default the TUI follows your system locale (`LANG`, `LC_MESSAGES`, ...); pick a language here to override it. Want pVPN in your language? See [internal/i18n/locales](internal/i18n/locales/README.md): it's one file to translate.
 
