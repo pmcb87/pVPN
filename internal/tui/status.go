@@ -31,6 +31,14 @@ type StatusModel struct {
 	mode           string
 	proxySocks5    string
 	proxyHTTP      string
+
+	// Live stats (M3, §10). Zero/empty while unknown; each row is omitted
+	// until its value arrives, so an older daemon leaves the view unchanged.
+	rxRate      int64  // bytes/s, averaged daemon-side
+	txRate      int64  // bytes/s
+	latencyMS   int64  // DNS-probe RTT to the tunnel DNS
+	exitIP      string // connected server's listed exit IP
+	proxyActive int    // open proxied connections (proxy mode)
 }
 
 func NewStatusModel() StatusModel {
@@ -69,6 +77,11 @@ func (m *StatusModel) SetDisconnected() {
 	m.mode = ""
 	m.proxySocks5 = ""
 	m.proxyHTTP = ""
+	m.rxRate = 0
+	m.txRate = 0
+	m.latencyMS = 0
+	m.exitIP = ""
+	m.proxyActive = 0
 }
 
 // Daemon mode setters
@@ -104,6 +117,11 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.mode = data.Mode
 	m.proxySocks5 = data.ProxySOCKS5
 	m.proxyHTTP = data.ProxyHTTP
+	m.rxRate = data.RxRate
+	m.txRate = data.TxRate
+	m.latencyMS = data.LatencyMS
+	m.exitIP = data.ExitIP
+	m.proxyActive = data.ProxyActive
 	m.info = vpn.ConnectionInfo{
 		ServerName:     data.Server,
 		ServerIP:       data.ServerIP,
@@ -142,6 +160,16 @@ func (m *StatusModel) SetDaemonStats(rx, tx, handshake int64) {
 		TxBytes:       tx,
 		LastHandshake: time.Unix(handshake, 0),
 	}
+}
+
+// SetDaemonRates records the daemon-computed live rates and latency. It is a
+// sibling of SetDaemonStats (byte counters) so the existing callers and tests
+// are untouched; both the poll (full StatusData) and the stats-update event
+// (StatsUpdateData) carry these fields.
+func (m *StatusModel) SetDaemonRates(rxRate, txRate, latencyMS int64) {
+	m.rxRate = rxRate
+	m.txRate = txRate
+	m.latencyMS = latencyMS
 }
 
 // daemonStatsMsg carries async stats from the daemon.
@@ -192,11 +220,19 @@ func (m StatusModel) UpdateDaemon(msg tea.Msg, dc *ipc.Client) (StatusModel, tea
 	case daemonStatsMsg:
 		if msg.stats != nil {
 			m.SetDaemonStats(msg.stats.RxBytes, msg.stats.TxBytes, msg.stats.Handshake)
+			m.SetDaemonRates(msg.stats.RxRate, msg.stats.TxRate, msg.stats.LatencyMS)
 			// The port mapping is acquired in the background and can lapse
 			// mid-session, so it has to be refreshed on every poll rather
 			// than sampled once at connect time.
 			m.forwardedPort = msg.stats.ForwardedPort
 			m.forwardedProto = msg.stats.ForwardedProto
+			// The exit IP is static for a connection; keep the connect-time
+			// value if a (partial) poll omits it. The proxied-connection
+			// count is live, so always refresh it.
+			if msg.stats.ExitIP != "" {
+				m.exitIP = msg.stats.ExitIP
+			}
+			m.proxyActive = msg.stats.ProxyActive
 		}
 		return m, TickCmd()
 	case tickMsg:
@@ -349,6 +385,11 @@ func (m StatusModel) viewConnected() string {
 		)
 	}
 
+	if live := m.statsRows(); len(live) > 0 {
+		rows = append(rows, "")
+		rows = append(rows, live...)
+	}
+
 	rows = append(rows, "", StyleHelp.Render(i18n.T("status.help_connected")))
 
 	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
@@ -401,13 +442,37 @@ func (m StatusModel) viewDisconnected() string {
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
 }
 
+// statsRows renders the live-stats rows (M3, §10): transfer rate, DNS-probe
+// latency, the server's exit IP and, in proxy mode, the proxied-connection
+// count. Each is omitted while its value is unknown (zero / empty) so an
+// older daemon that never reports them leaves the view as it was. Pure, so
+// it is unit-tested directly.
+func (m StatusModel) statsRows() []string {
+	var rows []string
+	if m.rxRate > 0 || m.txRate > 0 {
+		rows = append(rows, kvRow(i18n.T("status.rate"),
+			fmt.Sprintf("↑%s/s ↓%s/s", formatBytes(m.txRate), formatBytes(m.rxRate))))
+	}
+	if m.latencyMS > 0 {
+		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
+	}
+	if m.exitIP != "" {
+		rows = append(rows, kvRow(i18n.T("status.exit_ip"), m.exitIP))
+	}
+	if m.mode == "proxy" {
+		rows = append(rows, kvRow(i18n.T("status.proxy_active"), fmt.Sprintf("%d", m.proxyActive)))
+	}
+	return rows
+}
+
 // statusLabelKeys are every label kvRow is given, so the label column can
 // be as wide as the longest one in the current language. A fixed width
 // wrapped German's "Portweiterleitung" onto a second line.
 var statusLabelKeys = []string{
 	"status.server", "status.country", "status.server_ip", "status.duration",
 	"status.route", "status.port_forward", "status.upload", "status.download",
-	"status.handshake",
+	"status.handshake", "status.rate", "status.latency", "status.exit_ip",
+	"status.proxy_active",
 }
 
 func kvRow(label, value string) string {

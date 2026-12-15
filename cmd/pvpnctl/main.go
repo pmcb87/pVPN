@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/YourDoritos/pvpn/internal/config"
 	"github.com/YourDoritos/pvpn/internal/ipc"
 )
 
@@ -28,6 +29,10 @@ func main() {
 		return
 	case "-h", "--help", "help":
 		usage()
+		return
+	case "profiles":
+		// Reads the config directly; works when pvpnd is down.
+		cmdProfiles()
 		return
 	}
 
@@ -75,8 +80,10 @@ func usage() {
 	fmt.Println("Commands:")
 	fmt.Println("  status                  Show VPN connection status")
 	fmt.Println("  connect [server]        Connect to a server (name, country, or 'fastest')")
+	fmt.Println("  connect --profile <n>   Connect using a saved profile (overrides server/protocol/mode flags)")
 	fmt.Println("  disconnect              Disconnect from VPN")
 	fmt.Println("  servers                 List available servers")
+	fmt.Println("  profiles                List saved connection profiles")
 	fmt.Println("  login <user> <pass>     Login to Proton account")
 	fmt.Println("  version                 Print pvpnctl version and exit")
 	fmt.Println("  help                    Show this help message")
@@ -84,7 +91,9 @@ func usage() {
 	fmt.Println("Options:")
 	fmt.Println("  --protocol <p>          Protocol: smart, wireguard, stealth")
 	fmt.Println("  --mode <m>              Connection mode: tunnel, proxy (default: from config)")
+	fmt.Println("  --profile <name>        Connect using a saved profile (see 'pvpnctl profiles')")
 	fmt.Println("  --format waybar         Output status in waybar JSON format")
+	fmt.Println("  --json                  Output status as JSON (status)")
 	fmt.Println("  -v, --version           Print version and exit")
 	fmt.Println("  -h, --help              Show this help message")
 }
@@ -94,6 +103,19 @@ func cmdStatus(client *ipc.Client) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
+	}
+
+	// Check for JSON output
+	for _, arg := range os.Args[2:] {
+		if arg == "--json" {
+			out, err := formatStatusJSON(status)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Println(out)
+			return
+		}
 	}
 
 	// Check for waybar format
@@ -142,6 +164,70 @@ func cmdStatus(client *ipc.Client) {
 	}
 }
 
+// formatStatusJSON renders the full daemon status as indented JSON.
+func formatStatusJSON(status *ipc.StatusData) (string, error) {
+	data, err := json.MarshalIndent(status, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func cmdProfiles() {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Print(renderProfiles(cfg))
+}
+
+// renderProfiles lists the configured profiles (name, target, filters and
+// overrides) followed by any load-time warnings for skipped profiles.
+func renderProfiles(cfg *config.Config) string {
+	var b strings.Builder
+	if len(cfg.Profiles) == 0 {
+		b.WriteString("No profiles configured.\n")
+	}
+	for _, p := range cfg.Profiles {
+		fmt.Fprintf(&b, "%s\n", p.Name)
+		fmt.Fprintf(&b, "  target:    %s\n", p.Target)
+		if len(p.Filters) > 0 {
+			fmt.Fprintf(&b, "  filters:   %s\n", strings.Join(p.Filters, ","))
+		}
+		var ov []string
+		if p.Mode != "" {
+			ov = append(ov, "mode="+p.Mode)
+		}
+		if p.Protocol != "" {
+			ov = append(ov, "protocol="+p.Protocol)
+		}
+		if p.Netshield != nil {
+			ov = append(ov, fmt.Sprintf("netshield=%d", *p.Netshield))
+		}
+		if p.PortForwarding != nil {
+			ov = append(ov, fmt.Sprintf("port_forwarding=%t", *p.PortForwarding))
+		}
+		if p.Killswitch != nil {
+			ov = append(ov, fmt.Sprintf("killswitch=%t", *p.Killswitch))
+		}
+		if len(ov) > 0 {
+			fmt.Fprintf(&b, "  overrides: %s\n", strings.Join(ov, " "))
+		}
+	}
+	if len(cfg.ProfileWarnings) > 0 {
+		b.WriteString("\nWARNINGS (profiles skipped):\n")
+		for _, w := range cfg.ProfileWarnings {
+			key := ""
+			if w.Key != "" {
+				key = " key " + w.Key + ":"
+			}
+			fmt.Fprintf(&b, "  profile %q%s %s\n", w.Profile, key, w.Reason)
+		}
+	}
+	return b.String()
+}
+
 func outputWaybar(status *ipc.StatusData) {
 	wb := map[string]interface{}{
 		"text":    "",
@@ -176,6 +262,7 @@ type connectOpts struct {
 	server   string
 	protocol string
 	mode     string // "", "tunnel" or "proxy"; "" means use the daemon's config default
+	profile  string // saved profile name; "" means a plain connect
 }
 
 // parseConnectArgs parses the arguments following "connect".
@@ -198,6 +285,12 @@ func parseConnectArgs(args []string) (connectOpts, error) {
 				return opts, fmt.Errorf("invalid --mode %q (want tunnel or proxy)", v)
 			}
 			opts.mode = v
+		case "--profile":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return opts, fmt.Errorf("--profile requires a profile name")
+			}
+			opts.profile = args[i+1]
+			i++
 		default:
 			if !strings.HasPrefix(args[i], "-") {
 				opts.server = args[i]
@@ -208,8 +301,12 @@ func parseConnectArgs(args []string) (connectOpts, error) {
 }
 
 func cmdConnect(client *ipc.Client, opts connectOpts) {
-	fmt.Printf("Connecting to %s...\n", opts.server)
-	if err := client.Connect(opts.server, opts.protocol, opts.mode); err != nil {
+	if opts.profile != "" {
+		fmt.Printf("Connecting via profile %q...\n", opts.profile)
+	} else {
+		fmt.Printf("Connecting to %s...\n", opts.server)
+	}
+	if err := client.Connect(opts.server, opts.protocol, opts.mode, opts.profile); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

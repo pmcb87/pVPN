@@ -54,6 +54,7 @@ type ConnectionInfo struct {
 	ServerIP       string
 	ServerCountry  string
 	EntryCountry   string // Non-empty for Secure Core connections
+	ExitIP         string // Connected server's listed exit IP; may differ from the observed public IP for Secure Core
 	ConnectedAt    time.Time
 	State          State
 	ForwardedPort  uint16
@@ -216,6 +217,24 @@ func (c *Connection) ProxyAddrs() (socks5, http string) {
 	}
 	return "", ""
 }
+
+// ProxyActiveConns reports the number of proxied connections currently in
+// flight. It is 0 in tunnel mode (no proxy server), when not connected, or
+// when the proxy is idle.
+func (c *Connection) ProxyActiveConns() int {
+	c.mu.RLock()
+	p := c.proxy
+	c.mu.RUnlock()
+	if p == nil {
+		return 0
+	}
+	return p.ActiveConns()
+}
+
+// LatencyNet returns the netstack handle used for a proxy-mode DNS latency
+// probe, or nil in tunnel mode (where the probe uses the host resolver, which
+// points at the tunnel DNS while connected).
+func (c *Connection) LatencyNet() *netstack.Net { return c.currentNet() }
 
 // proxyDialerProvider is the proxy.DialerProvider handed to the local proxy
 // server. It returns a live Dialer over the current netstack when a tunnel is
@@ -607,6 +626,7 @@ func (c *Connection) doConnect(ctx context.Context, server *api.LogicalServer, k
 		ServerIP:      ps.EntryIP,
 		ServerCountry: server.ExitCountry,
 		EntryCountry:  entryCountry,
+		ExitIP:        ps.ExitIP,
 		ConnectedAt:   time.Now(),
 		State:         StateConnected,
 	}
@@ -759,6 +779,7 @@ func (c *Connection) doConnectProxy(ctx context.Context, server *api.LogicalServ
 		ServerIP:      ps.EntryIP,
 		ServerCountry: server.ExitCountry,
 		EntryCountry:  entryCountry,
+		ExitIP:        ps.ExitIP,
 		ConnectedAt:   time.Now(),
 		State:         StateConnected,
 	}

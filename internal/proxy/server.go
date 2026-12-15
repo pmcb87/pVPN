@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -30,6 +31,7 @@ type Server struct {
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	onLog       func(string)
+	active      atomic.Int64 // in-flight proxied connections
 
 	closeOnce sync.Once
 	closeErr  error
@@ -81,6 +83,9 @@ func (s *Server) Addrs() (socks5, http string) {
 	return socks5, http
 }
 
+// ActiveConns returns the number of proxied connections currently in flight.
+func (s *Server) ActiveConns() int { return int(s.active.Load()) }
+
 // Close stops accepting, closes the listeners and cancels in-flight
 // connections. It is safe to call more than once.
 func (s *Server) Close() error {
@@ -114,6 +119,8 @@ func (s *Server) serve(ln net.Listener, name string, dp DialerProvider, h connHa
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
+				s.active.Add(1)
+				defer s.active.Add(-1)
 				_ = h(s.ctx, conn, dp)
 			}()
 		}

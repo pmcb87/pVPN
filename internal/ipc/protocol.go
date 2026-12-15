@@ -39,6 +39,7 @@ type ConnectParams struct {
 	Server   string `json:"server"`             // server name, country code, or "fastest"
 	Protocol string `json:"protocol,omitempty"` // "smart", "wireguard", "stealth"
 	Mode     string `json:"mode,omitempty"`     // "tunnel" or "proxy"; empty = config default
+	Profile  string `json:"profile,omitempty"`  // named profile; overrides server/protocol/mode
 }
 
 type SettingsSetParams struct {
@@ -69,6 +70,14 @@ type StatusData struct {
 	ForwardedProto string `json:"forwarded_proto,omitempty"`
 	Username       string `json:"username,omitempty"`
 	PlanName       string `json:"plan_name,omitempty"`
+
+	// Live stats (M3). All optional: older daemons omit them and older
+	// clients ignore them.
+	RxRate      int64  `json:"rx_rate,omitempty"`      // bytes/s, averaged over 3 samples
+	TxRate      int64  `json:"tx_rate,omitempty"`      // bytes/s
+	LatencyMS   int64  `json:"latency_ms,omitempty"`   // DNS probe RTT to tunnel DNS
+	ExitIP      string `json:"exit_ip,omitempty"`      // connected server's listed exit IP
+	ProxyActive int    `json:"proxy_active,omitempty"` // open proxied connections (proxy mode)
 }
 
 type ServerEntry struct {
@@ -99,6 +108,10 @@ type StatsUpdateData struct {
 	RxBytes   int64 `json:"rx_bytes"`
 	TxBytes   int64 `json:"tx_bytes"`
 	Handshake int64 `json:"handshake_epoch"`
+	// Live stats (M3); optional so older clients/daemons interoperate.
+	RxRate    int64 `json:"rx_rate,omitempty"`
+	TxRate    int64 `json:"tx_rate,omitempty"`
+	LatencyMS int64 `json:"latency_ms,omitempty"`
 }
 
 type LogData struct {
