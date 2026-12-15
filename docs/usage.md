@@ -13,6 +13,7 @@ For how it works internally, see [architecture.md](architecture.md).
 >   so you do not need to pass `--mode` (see [Settings](#settings)).
 
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
+[Launching the TUI](#launching-the-tui) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
 [Pointing apps at the proxy](#pointing-apps-at-the-proxy) ·
 [Port forwarding](#port-forwarding) ·
@@ -88,9 +89,35 @@ of that group can use and edit them. The socket is `0660` in that group
 (root-only if the group is missing). On macOS the group is `admin`, which every
 administrator account is already in.
 
+## Launching the TUI
+
+Run `pvpn` as your normal user — **no `sudo`**:
+
+```bash
+pvpn
+```
+
+That opens the terminal UI. It talks to the `pvpnd` daemon over a Unix socket,
+so the daemon has to be running first:
+
+- **Installed via the installer** (systemd on Linux, launchd on macOS): `pvpnd`
+  starts automatically at boot — there is nothing to do, just run `pvpn`.
+- **Running from source or by hand:** start the daemon first with `sudo pvpnd`
+  (it needs root), then run `pvpn` in another shell.
+
+To reach the socket you must be in the `pvpn` group on Linux, or an admin user
+on macOS (the installer sets this up). If `pvpn` cannot reach the daemon it says
+so on startup — see [Troubleshooting](#troubleshooting).
+
+Press **`Ctrl+C`** to close the TUI. In the normal daemon setup this only exits
+the UI — **the VPN stays connected** in the background; reopen `pvpn` any time.
+Everything the TUI does is also scriptable with `pvpnctl` (see
+[Connecting](#connecting)). Run `pvpn --help` for its few flags.
+
 ## First-time login
 
-Easiest: run `pvpn` (the TUI). It opens on a login screen; enter your Proton
+Easiest: open the TUI with `pvpn` (see [Launching the TUI](#launching-the-tui)) —
+the first screen is a login screen; enter your Proton
 credentials (and a 2FA code if enabled). The session is saved encrypted and
 survives restarts.
 
