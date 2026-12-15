@@ -378,6 +378,12 @@ What it does on macOS:
 Full tunnel is the default on macOS (same as Linux); omit `--mode` to use it,
 or pass `--mode proxy` to protect only the apps you point at the local proxy.
 
+**Recovery.** `pvpnctl disconnect` or Ctrl-C on `pvpnd` tears the tunnel down and
+restores the network — no reboot needed. If the daemon is already gone (a crash,
+or a forced reboot that left the kill-switch marker on disk) and the network is
+left blocked, run `sudo ./pvpn-recover-macos.sh` from the checkout to restore it.
+See the [usage guide](docs/usage.md#troubleshooting) for details.
+
 > [!CAUTION]
 > **Known limitation: boot-window kill-switch gap.** On macOS there is **no**
 > kill-switch protection between boot and `pvpnd` starting under launchd. Linux
