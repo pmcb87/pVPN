@@ -149,9 +149,10 @@ pvpnctl disconnect
 ```
 
 You can also pick **Connection mode: Tunnel** in the TUI Settings tab, or set
-`[connection] mode = "tunnel"` in the config. Without `--mode`, a fresh macOS
-config still connects in **proxy** mode; pass `--mode proxy` (or omit `--mode`
-with the default config) to stay on the proxy.
+`[connection] mode = "tunnel"` in the config. The full tunnel is the macOS
+default, so a fresh config connects in tunnel mode without `--mode`; pass
+`--mode proxy` (or set `[connection] mode = "proxy"`) to use the per-app proxy
+instead.
 
 Access: as with the rest of the daemon on macOS, your account must be an
 administrator (member of the `admin` group) to reach `pvpnd`. The daemon itself
@@ -433,9 +434,20 @@ which protects everything; see [macOS tunnel mode](#macos-tunnel-mode).
 
 **macOS: network is blocked after a tunnel-mode crash or stop.** The `pf` kill
 switch intentionally blocks all non-VPN traffic, and it is persisted so `pvpnd`
-re-applies it at startup (fail closed). A normal `pvpnctl disconnect` removes it.
-If you are locked out and need to clear it by hand, run
-`sudo pfctl -a com.apple/250.pvpn -F all`.
+re-applies it at startup (fail closed). A normal `pvpnctl disconnect`, or Ctrl-C
+on `pvpnd`, removes it. If the daemon is already gone — it crashed, or a forced
+reboot left the on-disk kill-switch marker behind — run the recovery script,
+which unconditionally restores networking (flush the `pf` anchor, remove the
+marker so the next start does not re-block, delete the leftover routes, restore
+DNS):
+
+```bash
+sudo ./pvpn-recover-macos.sh        # from your pVPN checkout
+```
+
+It is safe and idempotent — run it any time the network is wedged by pVPN. To
+clear only the `pf` rules by hand instead, run `sudo pfctl -a com.apple/250.pvpn
+-F all` — but that leaves the marker, so the next `pvpnd` start re-blocks.
 
 **DNS lookups leak (visible to your ISP resolver).** The client resolved the name
 locally. Use `socks5h://` (or enable "Proxy DNS when using SOCKS v5" in Firefox),
