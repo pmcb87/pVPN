@@ -28,6 +28,9 @@ type StatusModel struct {
 	stats          *vpn.PeerStats
 	err            error
 	spinnerIdx     int
+	mode           string
+	proxySocks5    string
+	proxyHTTP      string
 }
 
 func NewStatusModel() StatusModel {
@@ -63,6 +66,9 @@ func (m *StatusModel) SetDisconnected() {
 	m.forwardedPort = 0
 	m.forwardedProto = ""
 	m.entryCountry = ""
+	m.mode = ""
+	m.proxySocks5 = ""
+	m.proxyHTTP = ""
 }
 
 // Daemon mode setters
@@ -95,6 +101,9 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.connectedAt = time.Now().Add(-time.Duration(data.Duration) * time.Second)
 	m.forwardedPort = data.ForwardedPort
 	m.forwardedProto = data.ForwardedProto
+	m.mode = data.Mode
+	m.proxySocks5 = data.ProxySOCKS5
+	m.proxyHTTP = data.ProxyHTTP
 	m.info = vpn.ConnectionInfo{
 		ServerName:     data.Server,
 		ServerIP:       data.ServerIP,
@@ -288,8 +297,14 @@ func (m StatusModel) viewConnected() string {
 	title := lipgloss.JoinHorizontal(lipgloss.Center, badge, "  ", m.serverName)
 	duration := time.Since(m.connectedAt).Round(time.Second)
 
+	modeKey := "settings.mode_tunnel"
+	if m.mode == "proxy" {
+		modeKey = "settings.mode_proxy"
+	}
+
 	rows := []string{
 		title, "",
+		kvRow(i18n.T("status.mode"), i18n.T(modeKey)),
 		kvRow(i18n.T("status.server"), fmt.Sprintf("%s %s", flag, m.serverName)),
 		kvRow(i18n.T("status.country"), fmt.Sprintf("%s %s", flag, m.country)),
 		kvRow(i18n.T("status.server_ip"), m.info.ServerIP),
@@ -309,6 +324,20 @@ func (m StatusModel) viewConnected() string {
 			value += " (" + m.forwardedProto + ")"
 		}
 		rows = append(rows, kvRow(i18n.T("status.port_forward"), value))
+	}
+
+	if m.mode == "proxy" {
+		rows = append(rows, "",
+			StyleDim.Render(i18n.T("status.proxy")),
+			kvRow(i18n.T("status.proxy_socks5"), m.proxySocks5),
+		)
+		if m.proxyHTTP != "" {
+			rows = append(rows, kvRow(i18n.T("status.proxy_http"), m.proxyHTTP))
+		}
+		rows = append(rows,
+			StyleDim.Render(i18n.T("status.proxy_hint", m.proxySocks5)),
+			kvRow(i18n.T("status.killswitch"), i18n.T("status.killswitch_na")),
+		)
 	}
 
 	if m.stats != nil {

@@ -1,0 +1,416 @@
+# pVPN usage guide
+
+Task-oriented instructions for installing, connecting and troubleshooting pVPN.
+For how it works internally, see [architecture.md](architecture.md).
+
+> **Read this first: what runs where.**
+> - **Linux:** a system-wide VPN (**tunnel mode**, the default) *and* **proxy mode**.
+> - **macOS:** **proxy mode only.** There is **no system-wide VPN on macOS yet**
+>   (a native macOS tunnel is a planned later milestone). Only apps you point at
+>   the local SOCKS5/HTTP proxy are protected; everything else on the Mac keeps
+>   using your normal connection. macOS **defaults to `mode = "proxy"`**, so you
+>   do not need to pass `--mode proxy` (see [Settings](#settings)).
+
+Contents: [Install](#install) · [Where things live](#where-things-live) ·
+[First-time login](#first-time-login) · [Connecting](#connecting) ·
+[Pointing apps at the proxy](#pointing-apps-at-the-proxy) ·
+[Checking status](#checking-status) · [Settings](#settings) ·
+[The config file](#the-config-file) · [Troubleshooting](#troubleshooting) ·
+[Uninstall](#uninstall)
+
+## Install
+
+### Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/install.sh | sudo bash
+```
+
+Installs `pvpn`, `pvpnd` and `pvpnctl` to `/usr/local/bin`, the `pvpnd` systemd
+unit (enabled and started), the pre-boot kill-switch unit, creates the `pvpn`
+group and adds you to it. Open a new shell (or `newgrp pvpn`) so the group
+applies. Pin a release with `PVPN_VERSION=v0.2.0 ... | sudo -E bash`. AUR, Nix
+and build-from-source routes are in the [README](../README.md#install).
+
+Requirements: `systemd`, Linux 5.6+ for tunnel mode, `nft` if you use the kill
+switch.
+
+### macOS (proxy mode)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/install.sh | sudo bash
+```
+
+The same script detects macOS. It downloads the `darwin-arm64` or `darwin-amd64`
+binaries, verifies `SHA256SUMS` if the release publishes it, installs them to
+`/usr/local/bin`, installs `/Library/LaunchDaemons/com.pvpn.pvpnd.plist` and
+loads it with `launchctl`. This requires a release that publishes
+`pvpn-darwin-*`, `pvpnd-darwin-*` and `pvpnctl-darwin-*` assets; if the release
+has none, build from source (below). `curl`, `shasum` and `launchctl` must be
+present (they are on stock macOS).
+
+#### macOS: build from source
+
+```bash
+git clone https://github.com/YourDoritos/pVPN.git && cd pVPN
+make build                      # builds pvpnd, pvpn, pvpnctl for this machine
+sudo mkdir -p /usr/local/bin
+sudo install -m755 pvpn pvpnd pvpnctl /usr/local/bin/
+sudo install -d -m755 -o root -g wheel "/Library/Application Support/pvpn" /Library/Logs/pvpn
+sudo install -m644 -o root -g wheel dist/com.pvpn.pvpnd.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.pvpn.pvpnd.plist
+```
+
+`make install` is Linux/systemd-only, so on macOS use the steps above. They
+mirror what `install.sh` does; the macOS installer has not yet been exercised
+on a real device in CI, so report anything that differs.
+
+## Where things live
+
+Paths come from `internal/config` (`paths_linux.go`, `paths_darwin.go`) and the
+installers.
+
+| What | Linux | macOS |
+|---|---|---|
+| Binaries | `/usr/local/bin/{pvpn,pvpnd,pvpnctl}` | `/usr/local/bin/{pvpn,pvpnd,pvpnctl}` |
+| Config | `/etc/pvpn/config.toml` | `/Library/Application Support/pvpn/config.toml` |
+| Session (encrypted), server cache | `/var/lib/pvpn/session.enc`, `servers.json` | `/Library/Application Support/pvpn/session.enc`, `servers.json` |
+| IPC socket | `/run/pvpn/pvpn.sock` | `/var/run/pvpn/pvpn.sock` |
+| Service definition | `/etc/systemd/system/pvpnd.service` (+ `pvpn-preboot-killswitch.service`) | `/Library/LaunchDaemons/com.pvpn.pvpnd.plist` |
+| Daemon logs | `journalctl -u pvpnd` | `/Library/Logs/pvpn/pvpnd.log` |
+| Group | `pvpn` (created by the installer) | `admin` (built in, no setup) |
+
+The config and data directories are `root:pvpn` (macOS: `root:admin`) mode
+`0750`; `config.toml` and `session.enc` are `0660` in the same group, so members
+of that group can use and edit them. The socket is `0660` in that group
+(root-only if the group is missing). On macOS the group is `admin`, which every
+administrator account is already in.
+
+## First-time login
+
+Easiest: run `pvpn` (the TUI). It opens on a login screen; enter your Proton
+credentials (and a 2FA code if enabled). The session is saved encrypted and
+survives restarts.
+
+From the CLI:
+
+```bash
+pvpnctl login <username> <password>
+pvpnctl login <username> <password> <2fa-code>   # if 2FA is on
+```
+
+If 2FA is required and you omitted the code, `pvpnctl` says so and exits;
+re-run with the code. Passing a password on the command line exposes it to shell
+history and process listings, so prefer the TUI on shared machines.
+
+## Connecting
+
+`pvpnctl connect [server] [--protocol P] [--mode M]`
+
+- `server`: a server name (`DE#905`), a country code (`DE`) or `fastest` (the
+  default if omitted).
+- `--protocol`: `smart` (default via config), `wireguard` or `stealth`.
+- `--mode`: `tunnel` or `proxy`. If omitted, the daemon uses `[connection] mode`
+  from the config (default `tunnel` on Linux, `proxy` on macOS). Any other value
+  is rejected before contacting the daemon: `invalid --mode "x" (want tunnel or proxy)`.
+
+`connect` returns immediately with "Connection initiated"; the connection comes
+up in the background. Check it with `pvpnctl status`.
+
+### Tunnel mode (Linux)
+
+System-wide: every app is routed through the VPN, DNS is switched to Proton's,
+and (by default) the nftables kill switch blocks non-VPN traffic.
+
+```bash
+pvpnctl connect fastest              # same as: pvpnctl connect fastest --mode tunnel
+pvpnctl connect DE --protocol stealth
+pvpnctl status
+pvpnctl disconnect
+```
+
+Tunnel mode is not available on macOS in this release; a tunnel-mode connect
+there fails with a `not supported on this platform` error.
+
+### Proxy mode (Linux and macOS)
+
+The daemon runs WireGuard in userspace and exposes it as local proxies. Nothing
+on the host changes: no routes, no system DNS, no firewall rules, no kill switch.
+
+```bash
+pvpnctl connect fastest --mode proxy
+pvpnctl connect NL --mode proxy --protocol stealth
+pvpnctl status
+pvpnctl disconnect
+```
+
+Default listeners (both loopback-only; change them under `[proxy]`):
+
+| Proxy | Address | Config key |
+|---|---|---|
+| SOCKS5 | `127.0.0.1:1080` | `[proxy] socks5_listen` |
+| HTTP | `127.0.0.1:3128` | `[proxy] http_listen` (`""` disables it) |
+
+Proxy mode needs no extra privileges beyond the daemon, which already runs as
+root. In `smart` protocol mode the daemon tries WireGuard for 5 seconds and falls
+back to Stealth; "connected" means a WireGuard handshake completed *and* a DNS
+lookup through the tunnel succeeded.
+
+**Switching to proxy mode on Linux removes an active kill switch.** When a proxy
+connection starts, `pvpnd` deletes the `pvpn_killswitch` nftables table and the
+pre-boot kill-switch state, because those rules would block all host traffic
+that is not going through the proxy. Apps not pointed at the proxy then connect
+directly. Only one connection exists at a time, and a new `connect` replaces the
+previous one.
+
+## Pointing apps at the proxy
+
+Use **`socks5h://`**, not `socks5://`. With `socks5h` the app sends the hostname
+to the proxy, which resolves it inside the tunnel (so Proton's resolver and
+NetShield apply and nothing leaks). With plain `socks5` the app resolves the name
+itself on your normal network and only then connects through the proxy, leaking
+the lookup. The SOCKS5 proxy supports no-auth `CONNECT` and `UDP ASSOCIATE` for
+IPv4 and domain-name targets; it refuses IPv6 literals and `BIND`.
+
+Check that it works and compare exit IPs:
+
+```bash
+curl https://ifconfig.me                                       # your real IP
+curl --proxy socks5h://127.0.0.1:1080 https://ifconfig.me      # the VPN exit IP
+curl --proxy http://127.0.0.1:3128    https://ifconfig.me      # HTTP proxy, same exit
+```
+
+### Shell and CLI tools
+
+```bash
+export ALL_PROXY=socks5h://127.0.0.1:1080       # curl, many CLIs
+# or, for tools that only read the HTTP variables:
+export HTTP_PROXY=http://127.0.0.1:3128
+export HTTPS_PROXY=http://127.0.0.1:3128
+export NO_PROXY=localhost,127.0.0.1             # keep local traffic direct
+```
+
+`ALL_PROXY` support varies by tool; `curl` honours it, while others only read
+`HTTP_PROXY`/`HTTPS_PROXY`. `unset ALL_PROXY HTTP_PROXY HTTPS_PROXY` to stop
+using the proxy.
+
+### git
+
+```bash
+git config --global http.proxy socks5h://127.0.0.1:1080   # HTTPS remotes
+# SSH remotes, via netcat (macOS ships OpenBSD nc):
+GIT_SSH_COMMAND="ssh -o ProxyCommand='nc -X 5 -x 127.0.0.1:1080 %h %p'" git clone git@host:org/repo.git
+```
+
+Undo the first with `git config --global --unset http.proxy`.
+
+### Browsers
+
+- **Firefox:** Settings > General > Network Settings > Settings > Manual proxy
+  configuration. SOCKS Host `127.0.0.1`, Port `1080`, SOCKS v5, and tick **Proxy
+  DNS when using SOCKS v5** (this is the `socks5h` behaviour).
+- **Chrome/Chromium:** launch with a SOCKS proxy flag. Chromium resolves names
+  through a SOCKS5 proxy itself:
+  ```bash
+  google-chrome --proxy-server="socks5://127.0.0.1:1080"                  # Linux
+  open -na "Google Chrome" --args --proxy-server="socks5://127.0.0.1:1080" # macOS
+  ```
+  Using a dedicated profile (`--user-data-dir=...`) keeps proxied and normal
+  browsing separate.
+- **macOS system proxy (optional):** apps that follow the system settings can be
+  pointed at it with `networksetup`; this is a macOS setting, not something pVPN
+  manages, and it stops working (requests fail) whenever the tunnel is down:
+  ```bash
+  networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 1080
+  networksetup -setsocksfirewallproxystate Wi-Fi off     # turn it off again
+  ```
+
+### What happens when the tunnel is down
+
+While the VPN is connecting, reconnecting or disconnected, proxied requests
+**fail closed**: SOCKS5 clients get a general-failure reply and the HTTP proxy
+returns `502 Bad Gateway`. They never fall back to your direct connection. The
+listeners stay open during reconnects, so apps recover on their own once the
+tunnel is back. Apps *not* configured to use the proxy are unaffected, and not
+protected either: proxy mode has no kill switch.
+
+## Checking status
+
+```console
+$ pvpnctl status
+Status:   Connected
+Server:   DE#905
+Country:  DE
+IP:       194.126.177.218
+Protocol: stealth
+Mode:     proxy
+Duration: 4m 12s
+Upload:   1.3 MB
+Download: 18.9 MB
+
+Proxy:
+  SOCKS5: 127.0.0.1:1080
+  HTTP:   127.0.0.1:3128
+  Use socks5h://127.0.0.1:1080 (DNS resolved through the tunnel)
+  Kill switch: n/a (proxy mode)
+```
+
+- `Mode` is `tunnel` or `proxy` (older daemons that do not report a mode show
+  `tunnel`).
+- The `Proxy:` block appears only when connected in proxy mode. The addresses
+  are the ones the daemon actually bound, which is what you configure apps with.
+  The `HTTP:` line is omitted when the HTTP proxy is disabled.
+- Other states print `Status: Connecting...` / `Reconnecting...`, `Status: Not
+  logged in` (run `pvpnctl login`), or the raw state name.
+- `pvpnctl status --format waybar` prints JSON for status bars. The TUI Status
+  tab shows the same information, including the proxy section and the
+  `socks5h://` hint.
+
+Other commands: `pvpnctl servers [CC]` lists online servers (optionally for one
+country code), `pvpnctl disconnect`, `pvpnctl version`, `pvpnctl help`.
+
+## Settings
+
+Change settings in the TUI Settings tab (`pvpn`, press `3`); they are written to
+`config.toml` and **apply on the next connect** (the kill switch toggle also
+applies to a live tunnel-mode connection).
+
+- **Connection mode** (`[connection] mode`): Tunnel or Proxy. This is the default
+  used when you connect from the TUI or run `pvpnctl connect` without `--mode`,
+  and by auto-connect. The default is Tunnel on Linux and Proxy on macOS.
+- **Kill Switch** (`[connection] killswitch`, default on): tunnel mode only. In
+  proxy mode it is **n/a**: there is no host kill switch, and the toggle has no
+  effect on a proxy connection.
+- **VPN Accelerator**, **Moderate NAT**, **NetShield**: requested through the
+  connection certificate in both modes. **Port Forwarding** (NAT-PMP) is a
+  tunnel-mode feature in this release.
+- **DNS** (`[dns] custom_dns`): custom resolvers. In proxy mode they are queried
+  through the tunnel (IPv4 servers only). Custom DNS bypasses NetShield.
+- **Language**: follows the system locale unless overridden.
+
+To set the mode without the TUI, add it to the config file (see below). Members
+of `pvpn` can edit the file directly; if you create it with `sudo`, `pvpnd`
+resets its ownership to `root:pvpn` `0660` the next time it starts.
+
+## The config file
+
+TOML at `/etc/pvpn/config.toml` (Linux) or
+`/Library/Application Support/pvpn/config.toml` (macOS). Missing keys use the
+defaults below; the daemon and TUI rewrite the file when settings change.
+
+```toml
+[connection]
+mode         = "tunnel"    # "tunnel" or "proxy"
+protocol     = "smart"     # "smart", "wireguard" or "stealth"
+default_port = 51820
+killswitch   = true        # tunnel mode only
+auto_connect = false
+reconnect    = true
+
+[proxy]                    # used in proxy mode
+socks5_listen = "127.0.0.1:1080"   # required in proxy mode
+http_listen   = "127.0.0.1:3128"   # "" disables the HTTP proxy
+
+[features]
+netshield       = 0        # 0 off, 1 malware, 2 malware+ads+trackers
+vpn_accelerator = true
+moderate_nat    = false
+port_forwarding = false
+
+[dns]
+custom_dns = []            # e.g. ["1.1.1.1", "8.8.8.8"]
+
+[ui]
+language = "auto"
+```
+
+(The file also stores `[server]` state such as `last_server`, `history` and the
+filter toggles.)
+
+Rules for `[proxy]`:
+
+- Both addresses must be **loopback** (`127.0.0.1`, `::1`, or a name that
+  resolves only to loopback). Anything else fails the connect with
+  `proxy.socks5_listen must be a loopback address`. The proxy has no
+  authentication and is never meant to be reachable from the network.
+- `socks5_listen` cannot be empty in proxy mode.
+- Change a port to avoid a clash, e.g. `socks5_listen = "127.0.0.1:9050"`, then
+  reconnect.
+
+## Troubleshooting
+
+**`Cannot connect to pvpnd` / the TUI cannot find the daemon.** The daemon is not
+running or you cannot reach its socket.
+- Linux: `systemctl status pvpnd`, `journalctl -u pvpnd -e`.
+- macOS: `sudo launchctl print system/com.pvpn.pvpnd` and
+  `tail -n 50 /Library/Logs/pvpn/pvpnd.log`.
+- Permission denied on the socket or `config.toml`: on Linux you are not in the
+  `pvpn` group yet, or the shell has not picked it up (open a new shell). On
+  macOS your account must be an administrator (member of `admin`); a standard
+  user cannot reach the daemon.
+
+**`<addr> is already in use (proxy.socks5_listen)`** (or `proxy.http_listen`).
+Another process holds the port. Find it with `lsof -nP -iTCP:1080 -sTCP:LISTEN`,
+stop it, or change the named config key and reconnect. The error appears in the
+daemon log and as a `state-changed` error event (the TUI shows it); `pvpnctl
+connect` itself only reports "Connection initiated", so check `pvpnctl status`
+and the log if nothing connects.
+
+**`... must be a loopback address`.** A `[proxy]` address is not
+`127.0.0.1`/`::1`/`localhost`. Fix the key named in the error.
+
+**Proxy is up but requests fail (SOCKS5 "general failure", HTTP 502).** The
+tunnel is down, connecting or reconnecting; the proxy deliberately refuses rather
+than going direct. Run `pvpnctl status`: if it says `Reconnecting`, wait for it
+to finish. Persistent failures usually mean the server or protocol is blocked;
+try `--protocol stealth` or another server. Also confirm your app really uses
+`socks5h://127.0.0.1:1080` and not a different port. On macOS, recovery after
+sleep or a network change can take a few minutes because the OS wake/network
+event monitors are not implemented yet.
+
+**Traffic is not going through the VPN at all (macOS).** Proxy mode is per-app.
+Anything not configured to use `127.0.0.1:1080` / `:3128` uses your normal
+connection. There is no system-wide mode on macOS in this release.
+
+**macOS: `pvpnctl connect --mode tunnel` fails with `not supported on this
+platform`.** Tunnel mode is not implemented on macOS yet. Omit `--mode` (the
+macOS default is proxy) or use `--mode proxy`; if you set `[connection] mode =
+"tunnel"` by hand, change it back to `"proxy"`.
+
+**DNS lookups leak (visible to your ISP resolver).** The client resolved the name
+locally. Use `socks5h://` (or enable "Proxy DNS when using SOCKS v5" in Firefox),
+or use the HTTP proxy, which receives the hostname.
+
+**Kill switch did not engage in proxy mode.** By design: proxy mode has no kill
+switch (`Kill switch: n/a`). Switching from tunnel to proxy mode on Linux also
+removes any active kill switch, see [Proxy mode](#proxy-mode-linux-and-macos).
+
+**Connect fails with `network not available: no default route after 90s`.** The
+daemon waits for a default route before contacting Proton; connect Wi-Fi or
+Ethernet and retry.
+
+**`invalid --mode "..." (want tunnel or proxy)`.** `--mode` accepts only `tunnel`
+or `proxy`.
+
+## Uninstall
+
+One command for both OSes (the script detects the OS). Config and session data
+are kept unless you pass `--purge`:
+
+```bash
+# keep config and session
+curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh | sudo bash
+# also remove config, session data and logs
+curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh | sudo bash -s -- --purge
+```
+
+- **Linux:** stops and removes `pvpnd` and the pre-boot kill-switch unit, deletes
+  the binaries and the systemd drop-in, and removes the `pvpn` group if it has no
+  members. `--purge` also deletes `/var/lib/pvpn` (session, kill-switch state),
+  `/etc/pvpn` (config), any legacy per-user `~/.config/pvpn` and
+  `~/.local/share/pvpn`, and the live `pvpn_killswitch` table. Installed from
+  the AUR? Use `sudo pacman -Rns pvpn-go` instead; from source, `sudo make uninstall`.
+- **macOS:** boots out and removes `/Library/LaunchDaemons/com.pvpn.pvpnd.plist`
+  and the three binaries. `--purge` also removes
+  `/Library/Application Support/pvpn` (config and session), `/Library/Logs/pvpn`
+  and `/var/run/pvpn`.

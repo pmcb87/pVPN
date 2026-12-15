@@ -323,3 +323,44 @@ func TestWireFormat_LineDelimited(t *testing.T) {
 		t.Errorf("got %q, %q", r1.Command, r2.Command)
 	}
 }
+
+func TestModeFieldsRoundTrip(t *testing.T) {
+	cp := ConnectParams{Server: "CH#1", Mode: "proxy"}
+	data, err := json.Marshal(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cpGot ConnectParams
+	if err := json.Unmarshal(data, &cpGot); err != nil {
+		t.Fatal(err)
+	}
+	if cpGot != cp {
+		t.Errorf("ConnectParams: got %+v, want %+v", cpGot, cp)
+	}
+
+	sd := StatusData{State: "Connected", Mode: "proxy", ProxySOCKS5: "127.0.0.1:1080", ProxyHTTP: "127.0.0.1:3128"}
+	data, err = json.Marshal(sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sdGot StatusData
+	if err := json.Unmarshal(data, &sdGot); err != nil {
+		t.Fatal(err)
+	}
+	if sdGot != sd {
+		t.Errorf("StatusData: got %+v, want %+v", sdGot, sd)
+	}
+}
+
+func TestModeFieldsOmittedWhenEmpty(t *testing.T) {
+	cpData, _ := json.Marshal(ConnectParams{Server: "CH#1"})
+	sdData, _ := json.Marshal(StatusData{State: "disconnected"})
+	for _, key := range []string{`"mode"`, `"proxy_socks5"`, `"proxy_http"`} {
+		if bytes.Contains(cpData, []byte(key)) {
+			t.Errorf("ConnectParams JSON contains %s: %s", key, cpData)
+		}
+		if bytes.Contains(sdData, []byte(key)) {
+			t.Errorf("StatusData JSON contains %s: %s", key, sdData)
+		}
+	}
+}

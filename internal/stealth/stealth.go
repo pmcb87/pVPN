@@ -62,7 +62,7 @@ func (m *StealthManager) Up(cfg *StealthConfig) error {
 
 	sni := cfg.SNI
 	if sni == "" {
-		sni = generateSNI(cfg.ServerIP)
+		sni = GenerateSNI(cfg.ServerIP)
 	}
 
 	// Step 1: Create TUN device
@@ -294,9 +294,9 @@ var sniDomains = []string{
 	"www.msftconnecttest.com",
 }
 
-// generateSNI picks an SNI from Proton's domain list based on the server IP.
+// GenerateSNI picks an SNI from Proton's domain list based on the server IP.
 // Deterministic per server so reconnects use the same SNI.
-func generateSNI(serverIP string) string {
+func GenerateSNI(serverIP string) string {
 	ip := net.ParseIP(serverIP)
 	if ip == nil {
 		return sniDomains[0]

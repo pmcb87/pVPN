@@ -587,7 +587,7 @@ func connectToServer(client *api.Client, cfg *config.Config, server *api.Logical
 		conn := vpn.NewConnection(client, dnsBackend)
 		conn.EnableReconnect(cfg.Connection.Reconnect)
 
-		if err := conn.Connect(ctx, server, kp, cert, certFeatures, cfg.Connection.KillSwitch, cfg.Connection.Protocol, cfg.DNS.CustomDNS); err != nil {
+		if err := conn.Connect(ctx, server, kp, cert, certFeatures, cfg.Connection.KillSwitch, cfg.Connection.Protocol, cfg.DNS.CustomDNS, ""); err != nil {
 			return connectErrorMsg{Err: err}
 		}
 
@@ -690,7 +690,7 @@ func (a App) connectDaemon(server *api.LogicalServer) tea.Cmd {
 	dc := a.daemonClient
 	name := server.Name
 	return func() tea.Msg {
-		if err := dc.Connect(name, ""); err != nil {
+		if err := dc.Connect(name, "", ""); err != nil {
 			return connectErrorMsg{Err: err}
 		}
 		return nil // state changes come via events

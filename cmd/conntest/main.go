@@ -130,7 +130,7 @@ func run() error {
 	}
 	fmt.Printf("Protocol: %s\n", protocol)
 
-	if err := conn.Connect(ctx, server, kp, cert, certFeatures, false, protocol, nil); err != nil {
+	if err := conn.Connect(ctx, server, kp, cert, certFeatures, false, protocol, nil, ""); err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 

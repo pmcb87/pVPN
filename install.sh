@@ -22,11 +22,135 @@ log()  { printf '\033[1;34m::\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; exit 1; }
 
+# --- macOS -------------------------------------------------------------------
+#
+# Self-contained macOS installer: same binaries, but the daemon runs as a root
+# LaunchDaemon managed by launchctl instead of a systemd service. The Linux
+# path further below is unaffected.
+
+install_macos() {
+    local plist_name="com.pvpn.pvpnd.plist"
+    local plist_dst="/Library/LaunchDaemons/${plist_name}"
+    local support_dir="/Library/Application Support/pvpn"
+    local log_dir="/Library/Logs/pvpn"
+
+    local cmd
+    for cmd in curl shasum launchctl; do
+        command -v "$cmd" >/dev/null 2>&1 || die "${cmd} is required but not installed."
+    done
+
+    local host_arch goarch
+    host_arch=$(uname -m)
+    case "$host_arch" in
+        x86_64|amd64) goarch="amd64" ;;
+        arm64)        goarch="arm64" ;;
+        *)            die "Unsupported architecture '${host_arch}'. Published binaries: amd64, arm64. Build from source: https://github.com/${REPO}" ;;
+    esac
+
+    # Re-exec under sudo if not root
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        log "Re-running under sudo..."
+        exec sudo -E bash "$0" "$@"
+    fi
+
+    local version="${PVPN_VERSION:-}"
+    if [ -z "$version" ]; then
+        log "Looking up latest release..."
+        version=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+            | grep -oE '"tag_name":\s*"[^"]+"' \
+            | sed -E 's/.*"tag_name":\s*"([^"]+)"/\1/' \
+            | head -n1)
+        if [ -z "$version" ]; then
+            die "Could not determine latest release. Set PVPN_VERSION explicitly."
+        fi
+    fi
+
+    log "Installing pVPN ${version} for darwin/${goarch}"
+
+    local base_url="https://github.com/${REPO}/releases/download/${version}"
+    local raw_url="https://raw.githubusercontent.com/${REPO}/${version}"
+
+    local tmp
+    tmp=$(mktemp -d)
+    # shellcheck disable=SC2064  # expand $tmp now; it is local to this function
+    trap "rm -rf '$tmp'" EXIT
+    cd "$tmp"
+
+    log "Downloading binaries..."
+    local bin asset
+    for bin in pvpn pvpnd pvpnctl; do
+        asset="${bin}-darwin-${goarch}"
+        curl -fsSL -o "$bin" "${base_url}/${asset}" \
+            || die "Failed to fetch ${asset} from ${base_url}"
+    done
+
+    log "Downloading checksums..."
+    if ! curl -fsSL -o SHA256SUMS "${base_url}/SHA256SUMS"; then
+        warn "SHA256SUMS not published for ${version} — skipping checksum verification."
+        warn "Consider upgrading to a newer release that publishes checksums."
+    else
+        log "Verifying checksums..."
+        # SHA256SUMS lists files by release-asset name (pvpn-darwin-arm64);
+        # rewrite to the local filenames. BSD sed has no portable in-place
+        # flag, so write to a new file.
+        sed -E "s| pvpn-darwin-${goarch}\$| pvpn|; \
+                s| pvpnd-darwin-${goarch}\$| pvpnd|; \
+                s| pvpnctl-darwin-${goarch}\$| pvpnctl|" SHA256SUMS > SHA256SUMS.local
+        shasum -a 256 -c --ignore-missing SHA256SUMS.local || die "Checksum verification failed."
+    fi
+
+    log "Downloading launchd plist..."
+    curl -fsSL -o "$plist_name" "${raw_url}/dist/${plist_name}" \
+        || die "Failed to fetch ${plist_name}"
+
+    # Re-install is idempotent: unload any running instance first.
+    launchctl bootout system "$plist_dst" 2>/dev/null || true
+
+    log "Installing binaries to ${BINDIR}..."
+    # macOS install(1) has no -D, so create the directory explicitly.
+    mkdir -p "$BINDIR"
+    install -m755 pvpn pvpnd pvpnctl "${BINDIR}/"
+
+    log "Creating system directories..."
+    install -d -m755 -o root -g wheel "$support_dir"
+    install -d -m755 -o root -g wheel "$log_dir"
+    # /var/run is volatile (cleared on reboot); the daemon recreates its
+    # socket directory at startup, so this is best-effort only.
+    mkdir -p /var/run/pvpn 2>/dev/null || true
+
+    log "Installing launchd plist..."
+    install -m644 "$plist_name" "$plist_dst"
+    chown root:wheel "$plist_dst"
+
+    log "Loading pvpnd..."
+    if ! launchctl bootstrap system "$plist_dst" 2>/dev/null; then
+        launchctl load -w "$plist_dst" || die "Failed to load ${plist_dst} with launchctl."
+    fi
+
+    printf '\n\033[1;32m✓\033[0m pVPN %s installed.\n' "$version"
+    cat <<MACOS_EOF
+
+Next steps:
+  • Run: pvpn
+    — or —
+    pvpnctl status
+
+Binaries: ${BINDIR}/{pvpn,pvpnd,pvpnctl}
+Config:   ${support_dir}
+Log:      ${log_dir}/pvpnd.log
+Service:  ${plist_dst}
+Uninstall:
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/uninstall.sh | sudo bash
+MACOS_EOF
+}
+
 # --- preflight ---------------------------------------------------------------
 
-if [ "$(uname -s)" != "Linux" ]; then
-    die "pVPN only supports Linux (detected: $(uname -s))."
-fi
+case "$(uname -s)" in
+    Darwin) install_macos "$@"; exit $? ;;
+    Linux)  : ;;
+    *)      die "pVPN supports Linux and macOS (detected: $(uname -s))." ;;
+esac
 
 # Map host arch to the Go/release naming used in asset filenames
 # (pvpn-linux-amd64, pvpn-linux-arm64).

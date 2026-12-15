@@ -1,8 +1,10 @@
 # pVPN
 
-A fast, lightweight **Proton VPN client for Linux** with a terminal UI. Written in Go.
+A fast, lightweight **Proton VPN client for Linux and macOS** with a terminal UI. Written in Go.
 
 Daemon-based architecture — the VPN stays connected when you close the TUI. Works with **NetworkManager**, **systemd-networkd + iwd**, or bare setups — auto-detects your network stack.
+
+Two connection modes: a **system-wide tunnel** (Linux) and a **local SOCKS5/HTTP proxy** (Linux and macOS) that sends only the apps you point at it through the VPN. See [Platform support](#platform-support).
 
 Unlike the official Proton VPN Linux app, pVPN:
 - **Doesn't require NetworkManager** — works on any network setup
@@ -25,6 +27,7 @@ Server:   DE#905
 Country:  DE
 IP:       194.126.177.218
 Protocol: stealth
+Mode:     tunnel
 Duration: 1h 23m 4s
 Upload:   128.4 MB
 Download: 2.1 GB
@@ -40,6 +43,8 @@ DE#905         DE     47%  P2P,Stream
 ## Features
 
 - Daemon + client architecture (VPN persists when TUI closes)
+- **Proxy mode** (Linux and macOS): local SOCKS5 + HTTP proxy backed by an in-process WireGuard tunnel — no routes, DNS or firewall changes on the host
+- **macOS support (proxy mode)** — runs as a launchd daemon; a full system-wide tunnel on macOS is planned, not shipped yet
 - Stealth protocol (WireGuard-over-TLS, bypasses DPI/firewalls)
 - Smart protocol selection (auto-detect best protocol/port)
 - Secure Core multi-hop (route through CH/IS/SE before exit)
@@ -48,22 +53,34 @@ DE#905         DE     47%  P2P,Stream
 - Custom DNS (override Proton DNS via config)
 - SRP authentication with 2FA
 - Session persists across restarts (no re-login)
-- Kill switch (nftables)
+- Kill switch (nftables, Linux tunnel mode)
 - NetShield (ad/tracker/malware blocking)
 - VPN Accelerator, Moderate NAT
 - IPv6 leak prevention
 
 ## Requirements
 
-**Required:**
+**Required (Linux):**
 
 - Linux kernel 5.6+ (WireGuard is built-in; older kernels need the
   `wireguard` module loaded — pVPN talks to it via netlink/`wgctrl`,
-  no `wg-quick` binary needed)
+  no `wg-quick` binary needed). Proxy mode does not use the kernel
+  WireGuard module; it runs WireGuard in userspace.
 - `systemd` (for the bundled daemon unit)
 - `x86_64` or `aarch64` (prebuilt binaries; other architectures can
   [build from source](#build-from-source))
 - A Proton VPN account (Plus or higher unlocks the full server list)
+
+**Required (macOS, proxy mode only):**
+
+- macOS with `launchd` (the installer registers a root LaunchDaemon)
+- Apple silicon (`arm64`) or Intel (`amd64`)
+- A Proton VPN account
+
+On both OSes the daemon (`pvpnd`) runs as `root`, even in proxy mode —
+it owns the Proton session and the local proxy listeners. Proxy mode
+itself needs no routing, DNS or firewall privileges because it touches
+none of them.
 
 **Required only for specific features:**
 
@@ -86,14 +103,34 @@ DE#905         DE     47%  P2P,Stream
 - **`wg-quick` / `wireguard-tools` userspace** — the kernel interface
   is managed via netlink directly
 
-The daemon runs as `root` with `CAP_NET_ADMIN` to create the WireGuard
-interface, set routes, and manage nftables rules. The TUI and CLI run
-as your user and talk to the daemon over a Unix socket guarded by the
-`pvpn` group.
+In tunnel mode on Linux the daemon runs as `root` with `CAP_NET_ADMIN` to
+create the WireGuard interface, set routes, and manage nftables rules. The
+TUI and CLI run as your user and talk to the daemon over a Unix socket
+guarded by the `pvpn` group.
+
+## Platform support
+
+| | Linux | macOS (this release) |
+|---|---|---|
+| **Tunnel mode** (system-wide VPN: routes, DNS, kill switch) | Yes — the default | **Not available yet** — planned for a later milestone (M2) |
+| **Proxy mode** (local SOCKS5/HTTP proxy) | Yes | **Yes — this is the only mode on macOS** |
+| Daemon service | systemd (`pvpnd.service`) | launchd (`com.pvpn.pvpnd`) |
+| Kill switch | nftables (tunnel mode) | n/a |
+
+**macOS is proxy-only for now.** There is no system-wide VPN on macOS yet:
+only apps you point at the local SOCKS5/HTTP proxy are protected, and
+everything else on the machine keeps using your normal connection. Because
+macOS defaults to `mode = "proxy"` automatically, so you do not need to pass
+`--mode proxy` (the TUI Settings tab has a "Connection mode" row; selecting
+tunnel on macOS fails with a clear "not supported" error). Details:
+[docs/architecture.md](docs/architecture.md).
 
 ## Install
 
-### One-liner (any Linux distro)
+### One-liner (any Linux distro, or macOS)
+
+`install.sh` detects the OS: on Linux it installs the systemd unit; on macOS it
+installs the launchd daemon.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/install.sh | sudo bash
@@ -109,6 +146,13 @@ Pin a specific version:
 ```bash
 PVPN_VERSION=v0.2.0 curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/install.sh | sudo -E bash
 ```
+
+On **macOS** the same command downloads the `pvpn`, `pvpnd` and `pvpnctl`
+`darwin-arm64` / `darwin-amd64` binaries for the release, verifies checksums,
+installs `/Library/LaunchDaemons/com.pvpn.pvpnd.plist` and loads it. It needs
+a release that actually publishes `*-darwin-*` assets; if there is none yet,
+[build from source](#build-from-source). macOS needs no group setup: the daemon
+uses the built-in `admin` group, so any admin user can use the client.
 
 ### AUR (Arch Linux)
 
@@ -182,10 +226,15 @@ sudo systemctl enable --now pvpnd
 pvpn
 ```
 
+On macOS, `make build` produces the binaries but `make install` is
+Linux/systemd-only; see [docs/usage.md](docs/usage.md#install) for the manual
+steps.
+
 ### Uninstall
 
 ```bash
-# One-liner (preserves ~/.config/pvpn by default; add --purge to wipe it)
+# One-liner, Linux or macOS (preserves config and session data by default;
+# add --purge to wipe them: `... | sudo bash -s -- --purge`)
 curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh | sudo bash
 
 # AUR
@@ -206,19 +255,88 @@ Produces three binaries: `pvpnd` (daemon), `pvpn` (TUI), `pvpnctl` (CLI).
 ## Usage
 
 ```bash
-# Start daemon (if not using systemd)
+# Start daemon (if not using systemd/launchd)
 sudo pvpnd
 
 # Open TUI (no sudo needed)
 pvpn
 
 # CLI usage
-pvpnctl connect fastest
+pvpnctl connect fastest                 # uses [connection] mode (default: tunnel on Linux, proxy on macOS)
+pvpnctl connect DE --protocol stealth   # smart | wireguard | stealth
+pvpnctl connect fastest --mode proxy    # tunnel | proxy
 pvpnctl status
 pvpnctl disconnect
 ```
 
+`pvpnctl connect` takes a server name, a country code, or `fastest` (the
+default), plus `--protocol` and `--mode`. Run `pvpnctl help` for the full list.
+
 On first launch the TUI shows a login screen. After login, your session is saved and you go straight to the server list.
+
+### Proxy mode
+
+Proxy mode runs WireGuard inside the daemon and exposes it as local proxies.
+Nothing on the host network changes — no routes, no system DNS, no kill
+switch. Only apps you point at the proxy go through the VPN. This is the only
+mode available on macOS.
+
+```bash
+pvpnctl connect fastest --mode proxy
+pvpnctl status
+```
+
+```console
+$ pvpnctl status
+Status:   Connected
+Server:   DE#905
+Country:  DE
+IP:       194.126.177.218
+Protocol: stealth
+Mode:     proxy
+Duration: 4m 12s
+Upload:   1.3 MB
+Download: 18.9 MB
+
+Proxy:
+  SOCKS5: 127.0.0.1:1080
+  HTTP:   127.0.0.1:3128
+  Use socks5h://127.0.0.1:1080 (DNS resolved through the tunnel)
+  Kill switch: n/a (proxy mode)
+```
+
+Default listeners (loopback only, configurable under `[proxy]`):
+
+| Proxy | Default address | Config key |
+|---|---|---|
+| SOCKS5 (no-auth, CONNECT + UDP ASSOCIATE) | `127.0.0.1:1080` | `[proxy] socks5_listen` |
+| HTTP (CONNECT + plain HTTP forwarding) | `127.0.0.1:3128` | `[proxy] http_listen` (`""` disables) |
+
+Point an app at it:
+
+```bash
+# curl — note socks5h (see the DNS caveat below)
+curl --proxy socks5h://127.0.0.1:1080 https://ifconfig.me
+
+# Anything that honours the standard environment variables
+export ALL_PROXY=socks5h://127.0.0.1:1080
+export HTTP_PROXY=http://127.0.0.1:3128 HTTPS_PROXY=http://127.0.0.1:3128
+```
+
+For a browser, set a manual SOCKS5 proxy of `127.0.0.1` port `1080` and enable
+"Proxy DNS when using SOCKS v5" (Firefox) or use an extension/launch flag that
+does the equivalent.
+
+> [!IMPORTANT]
+> Use **`socks5h://`**, not `socks5://`. With `socks5h` the proxy resolves the
+> hostname inside the tunnel; with plain `socks5` your app resolves it locally
+> and the DNS lookup leaks to your normal resolver.
+
+If the tunnel is down or reconnecting, proxied requests **fail** (SOCKS5
+general failure, HTTP `502`). They never fall back to a direct connection.
+Switching modes: `--mode` on `connect`, `[connection] mode` in the config, or
+the TUI Settings tab. If you omit `--mode`, the config value is used.
+More in [docs/usage.md](docs/usage.md).
 
 ### Keybindings
 
@@ -241,25 +359,28 @@ On first launch the TUI shows a login screen. After login, your session is saved
 
 Toggle features from the settings tab -- changes apply on next connection:
 
-- **Kill Switch** -- block all traffic if VPN drops
+- **Connection mode** -- Tunnel (system-wide, Linux) or Proxy (local SOCKS5/HTTP; the only option on macOS)
+- **Kill Switch** -- block all traffic if VPN drops (tunnel mode only; n/a in proxy mode)
 - **VPN Accelerator** -- split TCP for faster throughput
 - **Moderate NAT** -- deterministic NAT (useful for gaming/P2P)
 - **Port Forwarding** -- get an inbound port (displayed in status tab)
 - **NetShield** -- block malware, ads, and trackers at DNS level
 - **Language** -- English, German (Deutsch) or French (Français). By default the TUI follows your system locale (`LANG`, `LC_MESSAGES`, ...); pick a language here to override it. Want pVPN in your language? See [internal/i18n/locales](internal/i18n/locales/README.md): it's one file to translate.
 
-Custom DNS can be set from the Settings tab in the TUI (select the **DNS** row, press Enter, type your servers), or edited directly in `/etc/pvpn/config.toml`:
+Custom DNS can be set from the Settings tab in the TUI (select the **DNS** row, press Enter, type your servers), or edited directly in `/etc/pvpn/config.toml` (`/Library/Application Support/pvpn/config.toml` on macOS):
 
 ```toml
 [dns]
 custom_dns = ["1.1.1.1", "8.8.8.8"]
 ```
 
-Note: Custom DNS bypasses NetShield ad/tracker blocking.
+Note: Custom DNS bypasses NetShield ad/tracker blocking. In proxy mode custom DNS servers are queried through the tunnel (IPv4 servers only).
 
 ## How it works
 
-`pvpnd` runs as a systemd service and owns the VPN connection (WireGuard interface, routes, DNS, kill switch, certificate rotation, reconnection). `pvpn` (TUI) and `pvpnctl` (CLI) are unprivileged clients that communicate with the daemon via Unix socket IPC at `/run/pvpn/pvpn.sock`.
+`pvpnd` runs as a system service (systemd on Linux, launchd on macOS) and owns the VPN connection. `pvpn` (TUI) and `pvpnctl` (CLI) are unprivileged clients that talk to it over a Unix socket IPC (`/run/pvpn/pvpn.sock` on Linux, `/var/run/pvpn/pvpn.sock` on macOS).
+
+**Tunnel mode (Linux)** — the daemon owns the WireGuard interface, routes, DNS, kill switch, certificate rotation and reconnection:
 
 1. Authenticates via Proton's SRP protocol
 2. Fetches server list and certificates
@@ -269,10 +390,32 @@ Note: Custom DNS bypasses NetShield ad/tracker blocking.
 6. Switches DNS to Proton's resolver (or custom DNS if configured)
 7. On disconnect: tears everything down in reverse order
 
+**Proxy mode (Linux and macOS)** — the daemon runs WireGuard in userspace on a gVisor network stack (no OS network interface), and the SOCKS5/HTTP listeners dial out through that stack. The host's routes, DNS and firewall are never touched.
+
+For the full picture (IPC, the proxy internals, the per-OS platform layer and the security model) see [docs/architecture.md](docs/architecture.md); for task-oriented how-tos see [docs/usage.md](docs/usage.md).
+
 ## Config
 
-Stored in `~/.config/pvpn/config.toml` (respects `SUDO_USER` for the real home directory).
-Session data in `~/.local/share/pvpn/session.enc` (encrypted with machine-id derived key).
+| | Linux | macOS |
+|---|---|---|
+| Config | `/etc/pvpn/config.toml` | `/Library/Application Support/pvpn/config.toml` |
+| Session (`session.enc`, encrypted with a machine-id derived key) | `/var/lib/pvpn/session.enc` | `/Library/Application Support/pvpn/session.enc` |
+| IPC socket | `/run/pvpn/pvpn.sock` | `/var/run/pvpn/pvpn.sock` |
+
+Both are owned `root:pvpn` and group-writable so members of the `pvpn` group
+(the TUI/CLI user) can read and change them. Relevant keys:
+
+```toml
+[connection]
+mode = "tunnel"            # "tunnel" (Linux default) or "proxy" (macOS default)
+
+[proxy]
+socks5_listen = "127.0.0.1:1080"
+http_listen   = "127.0.0.1:3128"   # "" disables the HTTP proxy
+```
+
+Proxy listen addresses must be loopback. See
+[docs/usage.md](docs/usage.md#the-config-file) for every key.
 
 ## License
 

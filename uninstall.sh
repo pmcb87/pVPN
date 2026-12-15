@@ -32,6 +32,80 @@ log()  { printf '\033[1;34m::\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; exit 1; }
 
+# --- macOS -------------------------------------------------------------------
+#
+# Self-contained macOS uninstaller (launchd daemon). The Linux path further
+# below is unaffected.
+
+uninstall_macos() {
+    local plist="/Library/LaunchDaemons/com.pvpn.pvpnd.plist"
+    local support_dir="/Library/Application Support/pvpn"
+    local log_dir="/Library/Logs/pvpn"
+    local run_dir="/var/run/pvpn"
+    local removed=0
+
+    # Re-exec under sudo if not root
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        log "Re-running under sudo..."
+        if [ $PURGE -eq 1 ]; then
+            exec sudo -E bash "$0" --purge
+        else
+            exec sudo -E bash "$0"
+        fi
+    fi
+
+    if [ -e "$plist" ]; then
+        log "Stopping pvpnd..."
+        launchctl bootout system "$plist" 2>/dev/null \
+            || launchctl unload -w "$plist" 2>/dev/null || true
+        log "Removing $plist"
+        rm -f "$plist"
+        removed=1
+    fi
+
+    local bin
+    for bin in pvpn pvpnd pvpnctl; do
+        if [ -e "${BINDIR}/${bin}" ]; then
+            log "Removing ${BINDIR}/${bin}"
+            rm -f "${BINDIR}/${bin}"
+            removed=1
+        fi
+    done
+
+    if [ "$PURGE" -eq 1 ]; then
+        log "Purging config, session data, and logs..."
+        local d
+        for d in "$support_dir" "$log_dir" "$run_dir"; do
+            if [ -d "$d" ]; then
+                log "Removing $d"
+                rm -rf "$d"
+            fi
+        done
+    fi
+
+    echo ""
+    if [ $removed -eq 0 ] && [ "$PURGE" -eq 0 ]; then
+        log "Nothing to remove — pVPN does not appear to be installed."
+        return 0
+    fi
+
+    printf '\033[1;32m✓\033[0m pVPN uninstalled.\n\n'
+    if [ "$PURGE" -eq 0 ]; then
+        cat <<MACOS_EOF
+Config and session data (${support_dir}) and logs (${log_dir})
+were preserved. To wipe them too, re-run with --purge:
+
+  curl -fsSL https://raw.githubusercontent.com/YourDoritos/pVPN/main/uninstall.sh \\
+    | sudo bash -s -- --purge
+MACOS_EOF
+    fi
+}
+
+if [ "$(uname -s)" = "Darwin" ]; then
+    uninstall_macos
+    exit $?
+fi
+
 # Refuse if pVPN was installed via AUR — let pacman handle removal.
 if command -v pacman >/dev/null 2>&1 && pacman -Qi pvpn-go >/dev/null 2>&1; then
     die "pVPN was installed via the AUR (pvpn-go). Uninstall with: sudo pacman -Rns pvpn-go"
@@ -156,6 +230,12 @@ if [ "$PURGE" -eq 1 ]; then
     if [ -d /var/lib/pvpn ]; then
         log "Removing /var/lib/pvpn"
         rm -rf /var/lib/pvpn
+    fi
+    # The config dir is only removed on --purge too, so a plain uninstall
+    # keeps the user's settings for a reinstall.
+    if [ -d /etc/pvpn ]; then
+        log "Removing /etc/pvpn"
+        rm -rf /etc/pvpn
     fi
     # And tear down any live kill switch table so the unprivileged drop
     # policy doesn't survive the uninstall.

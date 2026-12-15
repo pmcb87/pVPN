@@ -30,9 +30,15 @@ jobs:
                 go build -ldflags "${LDFLAGS}" -o ${bin}-linux-${arch} ./cmd/${bin}
             done
           done
+          for arch in amd64 arm64; do
+            for bin in pvpnd pvpn pvpnctl; do
+              CGO_ENABLED=0 GOOS=darwin GOARCH=$arch \
+                go build -ldflags "${LDFLAGS}" -o ${bin}-darwin-${arch} ./cmd/${bin}
+            done
+          done
 
       - name: Generate checksums
-        run: sha256sum pvpn-linux-* pvpnd-linux-* pvpnctl-linux-* > SHA256SUMS
+        run: sha256sum pvpn-* pvpnd-* pvpnctl-* > SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@v3
@@ -45,6 +51,12 @@ jobs:
             pvpn-linux-arm64
             pvpnd-linux-arm64
             pvpnctl-linux-arm64
+            pvpn-darwin-amd64
+            pvpnd-darwin-amd64
+            pvpnctl-darwin-amd64
+            pvpn-darwin-arm64
+            pvpnd-darwin-arm64
+            pvpnctl-darwin-arm64
             SHA256SUMS
 
   aur-publish:
