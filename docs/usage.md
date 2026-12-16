@@ -114,6 +114,36 @@ the UI — **the VPN stays connected** in the background; reopen `pvpn` any time
 Everything the TUI does is also scriptable with `pvpnctl` (see
 [Connecting](#connecting)). Run `pvpn --help` for its few flags.
 
+### The Status dashboard
+
+While connected, the Status tab is a live dashboard rather than a static card:
+
+- A **header strip** — the connection badge, the server and country (with
+  flag), the entry→exit route when you are on Secure Core, and the connection
+  duration.
+- A **throughput graph** — a dual-series braille line of download (`↓`) and
+  upload (`↑`) rate, with the current rates labelled above it and a compact
+  rate scale down the side. It reads **"Waiting for traffic…"** until the first
+  samples arrive, and is drawn in both tunnel/daemon and standalone mode.
+- A **latency sparkline** beside the latency row — **daemon mode only**; a
+  standalone `pvpn` has no latency source, so the row and sparkline are omitted.
+- **Connection** and **Live** info panels side by side: server IP, protocol and
+  mode (or, in proxy mode, the SOCKS5/HTTP listener addresses and the
+  kill-switch-n/a note), the exit IP, byte totals, the forwarded port, and the
+  proxied-connection count.
+
+On a narrow or short terminal the dashboard falls back to the earlier
+single-column compact card.
+
+A **footer hotkey bar** is pinned to the bottom of every tab and is
+state-aware. It always shows the quit hint — in the normal daemon setup
+**`Ctrl+C close UI (VPN stays up)`**, so closing the TUI leaves the VPN
+connected in the background (reopen `pvpn` any time); running `pvpn`
+standalone instead shows **`Ctrl+C disconnect & quit`** plus a note to run
+`pvpnd` for a background VPN. After the quit hint come the context keys for the
+current view (`d disconnect` / `d back`, `r refresh`). The per-view key hints
+now live here, in the footer, rather than in each card.
+
 ## First-time login
 
 Easiest: open the TUI with `pvpn` (see [Launching the TUI](#launching-the-tui)) —

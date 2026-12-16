@@ -14,8 +14,19 @@ Unlike the official Proton VPN Linux app, pVPN:
 ## Screenshots
 
 <p align="center">
-  <img src="assets/tui-grid.png" alt="pVPN TUI — Status, Servers, Settings, Login"/>
+  <img src="assets/tui-grid.png" alt="pVPN TUI — Status dashboard, Servers, Settings, Login"/>
 </p>
+
+<!-- NOTE: the Status image predates the richer Status dashboard (throughput
+graph, latency sparkline, footer hotkey bar). tools/screenshot renders the
+models through their exported entry points only, so it cannot populate the
+graph/sparkline/footer headlessly — the Status shot needs recapturing on a real
+terminal with a live daemon-mode connection. See todo.md (Richer TUI → Tier 1
+follow-ups). -->
+
+The Status tab is a live dashboard: a throughput graph (↓ download / ↑ upload),
+a daemon-only latency sparkline, side-by-side Connection and Live panels, and a
+persistent, state-aware footer hotkey bar (shown on every tab).
 
 Everything the TUI does is also scriptable via `pvpnctl` — useful for
 waybar, tmux status bars, cron jobs, or just CI smoke tests:
@@ -409,7 +420,11 @@ See the [usage guide](docs/usage.md#troubleshooting) for details.
 | `p` | Toggle P2P filter |
 | `c` | Toggle Secure Core filter |
 | `Esc` | Back |
-| `Ctrl+C` | Quit |
+| `Ctrl+C` | Close the UI (in the daemon setup the VPN stays connected; standalone it disconnects) |
+
+A persistent, state-aware **footer hotkey bar** at the bottom of every tab
+surfaces these hints for the current view, including the `Ctrl+C` behaviour
+(daemon mode: "close UI (VPN stays up)"; standalone: "disconnect & quit").
 
 ### Profiles
 
@@ -483,10 +498,12 @@ and proxy mode, on Linux and macOS:
 - **Proxied connections** (`proxy_active`) — number of open proxied
   connections (proxy mode only)
 
-They appear on the TUI Status tab and in `pvpnctl status --json`, which prints
-the full daemon status as JSON (the stats above plus state, server, mode,
-byte counters, proxy addresses and so on). Fields with no value yet, such as a
-rate before the first samples, are omitted.
+On the TUI Status tab they drive a live dashboard — a throughput graph
+(↓ download / ↑ upload) with current-rate labels, a daemon-only latency
+sparkline, and side-by-side Connection and Live panels — and they are also in
+`pvpnctl status --json`, which prints the full daemon status as JSON (the stats
+above plus state, server, mode, byte counters, proxy addresses and so on).
+Fields with no value yet, such as a rate before the first samples, are omitted.
 
 ```bash
 pvpnctl status --json | jq '{rx_rate, tx_rate, latency_ms, exit_ip}'
