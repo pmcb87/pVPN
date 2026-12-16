@@ -54,17 +54,13 @@ name = "English"
 "status.latency" = "Latency"
 "status.exit_ip" = "Exit IP"
 "status.proxy_active" = "Proxied conns"
-"status.help_connected" = "[d] Disconnect — [r] Refresh stats"
 "status.failed" = "Connection Failed"
-"status.help_error" = "[d]/[Esc] Back to servers — [2] Servers — [3] Settings"
 "status.reconnecting" = "Reconnecting..."
 "status.connection_lost" = "Connection lost. Attempting to reconnect..."
-"status.help_reconnecting" = "[d] Cancel and disconnect"
 "status.disconnecting" = "Disconnecting..."
 "status.tearing_down" = "Tearing down VPN tunnel..."
 "status.not_connected" = "Not Connected"
 "status.select_server" = "Select a server to connect."
-"status.help_disconnected" = "Press [2] to browse servers."
 
 # Servers. The sidebar is 22 columns wide and the connect button holds
 # 16, so keep those strings short.

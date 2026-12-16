@@ -89,10 +89,11 @@ func NewApp(client *api.Client, store *api.SessionStore, cfg *config.Config) App
 	}
 }
 
-const navHeight = 3 // tab border-top + tab content + tab border-bottom
+const navHeight = 3    // tab border-top + tab content + tab border-bottom
+const footerHeight = 1 // state-aware hotkey bar
 
 func (a App) contentHeight() int {
-	return a.height - navHeight
+	return a.height - navHeight - footerHeight
 }
 
 // inputFocused reports whether the visible view has a text field holding
@@ -510,7 +511,12 @@ func (a App) View() string {
 
 	if a.authenticated && a.view != ViewLogin && a.view != ViewLoading {
 		nav := a.renderNav("")
-		return lipgloss.JoinVertical(lipgloss.Left, nav, content)
+		foot := renderFooter(a.width, footerContext{
+			view:        a.view,
+			statusState: a.status.State(),
+			daemonMode:  a.daemonMode,
+		})
+		return lipgloss.JoinVertical(lipgloss.Left, nav, content, foot)
 	}
 
 	return content

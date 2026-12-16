@@ -302,6 +302,9 @@ func (m StatusModel) Update(msg tea.Msg, conn *vpn.Connection) (StatusModel, tea
 	return m, nil
 }
 
+// State reports the StatusModel's current state string (connected, error, ...).
+func (m StatusModel) State() string { return m.state }
+
 func (m StatusModel) View() string {
 	switch m.state {
 	case "connecting":
@@ -402,8 +405,6 @@ func (m StatusModel) viewConnected() string {
 		rows = append(rows, live...)
 	}
 
-	rows = append(rows, "", StyleHelp.Render(i18n.T("status.help_connected")))
-
 	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	box := StyleActiveBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -412,8 +413,7 @@ func (m StatusModel) viewConnected() string {
 func (m StatusModel) viewError() string {
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		StyleError.Render(i18n.T("status.failed")), "",
-		StyleNormal.Render(m.err.Error()), "",
-		StyleHelp.Render(i18n.T("status.help_error")),
+		StyleNormal.Render(m.err.Error()),
 	)
 	box := StyleBox.Width(60).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -428,8 +428,6 @@ func (m StatusModel) viewReconnecting() string {
 		kvRow(i18n.T("status.server"), fmt.Sprintf("%s %s", flag, m.serverName)),
 		"",
 		StyleDim.Render(i18n.T("status.connection_lost")),
-		"",
-		StyleHelp.Render(i18n.T("status.help_reconnecting")),
 	)
 	box := StyleBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -447,8 +445,7 @@ func (m StatusModel) viewDisconnecting() string {
 func (m StatusModel) viewDisconnected() string {
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		StyleTitle.Render(i18n.T("status.not_connected")), "",
-		StyleDim.Render(i18n.T("status.select_server")), "",
-		StyleHelp.Render(i18n.T("status.help_disconnected")),
+		StyleDim.Render(i18n.T("status.select_server")),
 	)
 	box := StyleBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)

@@ -50,17 +50,13 @@ name = "Français"
 "status.latency" = "Latence"
 "status.exit_ip" = "IP de sortie"
 "status.proxy_active" = "Conn. proxy"
-"status.help_connected" = "[d] Déconnecter — [r] Actualiser les stats"
 "status.failed" = "Échec de la connexion"
-"status.help_error" = "[Échap] Retour — [2] Serveurs — [3] Paramètres"
 "status.reconnecting" = "Reconnexion..."
 "status.connection_lost" = "Connexion perdue. Tentative de reconnexion..."
-"status.help_reconnecting" = "[d] Annuler et déconnecter"
 "status.disconnecting" = "Déconnexion..."
 "status.tearing_down" = "Fermeture du tunnel VPN..."
 "status.not_connected" = "Non connecté"
 "status.select_server" = "Sélectionnez un serveur pour vous connecter."
-"status.help_disconnected" = "Appuyez sur [2] pour parcourir les serveurs."
 
 # Serveurs. Barre latérale : 22 colonnes ; bouton de connexion : 16 colonnes.
 # Garder ces chaînes courtes.
