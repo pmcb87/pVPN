@@ -16,21 +16,22 @@ type tickMsg time.Time
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 type StatusModel struct {
-	width, height  int
-	state          string
-	serverName     string
-	country        string
-	entryCountry   string
-	connectedAt    time.Time
-	forwardedPort  uint16
-	forwardedProto string
-	info           vpn.ConnectionInfo
-	stats          *vpn.PeerStats
-	err            error
-	spinnerIdx     int
-	mode           string
-	proxySocks5    string
-	proxyHTTP      string
+	width, height    int
+	state            string
+	serverName       string
+	country          string
+	entryCountry     string
+	connectedAt      time.Time
+	forwardedPort    uint16
+	forwardedProto   string
+	portForwardLocal string
+	info             vpn.ConnectionInfo
+	stats            *vpn.PeerStats
+	err              error
+	spinnerIdx       int
+	mode             string
+	proxySocks5      string
+	proxyHTTP        string
 
 	// Live stats (M3, §10). Zero/empty while unknown; each row is omitted
 	// until its value arrives, so an older daemon leaves the view unchanged.
@@ -63,6 +64,7 @@ func (m *StatusModel) SetConnected(info vpn.ConnectionInfo) {
 	m.connectedAt = info.ConnectedAt
 	m.forwardedPort = info.ForwardedPort
 	m.forwardedProto = info.ForwardedProto
+	m.portForwardLocal = info.PortForwardLocal
 	m.err = nil
 }
 
@@ -73,6 +75,7 @@ func (m *StatusModel) SetDisconnected() {
 	m.stats = nil
 	m.forwardedPort = 0
 	m.forwardedProto = ""
+	m.portForwardLocal = ""
 	m.entryCountry = ""
 	m.mode = ""
 	m.proxySocks5 = ""
@@ -114,6 +117,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.connectedAt = time.Now().Add(-time.Duration(data.Duration) * time.Second)
 	m.forwardedPort = data.ForwardedPort
 	m.forwardedProto = data.ForwardedProto
+	m.portForwardLocal = data.PortForwardLocal
 	m.mode = data.Mode
 	m.proxySocks5 = data.ProxySOCKS5
 	m.proxyHTTP = data.ProxyHTTP
@@ -226,6 +230,7 @@ func (m StatusModel) UpdateDaemon(msg tea.Msg, dc *ipc.Client) (StatusModel, tea
 			// than sampled once at connect time.
 			m.forwardedPort = msg.stats.ForwardedPort
 			m.forwardedProto = msg.stats.ForwardedProto
+			m.portForwardLocal = msg.stats.PortForwardLocal
 			// The exit IP is static for a connection; keep the connect-time
 			// value if a (partial) poll omits it. The proxied-connection
 			// count is live, so always refresh it.
@@ -286,6 +291,7 @@ func (m StatusModel) Update(msg tea.Msg, conn *vpn.Connection) (StatusModel, tea
 			info := conn.Info()
 			m.forwardedPort = info.ForwardedPort
 			m.forwardedProto = info.ForwardedProto
+			m.portForwardLocal = info.PortForwardLocal
 			return m, TickCmd()
 		}
 		if m.state == "connecting" || m.state == "reconnecting" {
@@ -358,6 +364,12 @@ func (m StatusModel) viewConnected() string {
 		value := fmt.Sprintf("%d", m.forwardedPort)
 		if m.forwardedProto != "" {
 			value += " (" + m.forwardedProto + ")"
+		}
+		switch m.portForwardLocal {
+		case "relaying":
+			value += " — " + i18n.T("status.pf_relaying")
+		case "no-local-listener":
+			value += " — " + i18n.T("status.pf_no_local")
 		}
 		rows = append(rows, kvRow(i18n.T("status.port_forward"), value))
 	}

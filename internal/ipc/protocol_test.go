@@ -111,6 +111,37 @@ func TestStatusDataRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStatusData_PortForwardLocalOmitempty mirrors the ForwardedProto wire
+// contract for the new PortForwardLocal field: absent on the wire when empty
+// (tunnel mode / no forwarding), present and round-tripping when set.
+func TestStatusData_PortForwardLocalOmitempty(t *testing.T) {
+	// Empty -> omitted.
+	empty, err := json.Marshal(StatusData{State: "Connected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(empty, []byte(`"port_forward_local"`)) {
+		t.Errorf("empty PortForwardLocal not omitted: %s", empty)
+	}
+
+	// Set -> present and round-trips.
+	sd := StatusData{State: "Connected", PortForwardLocal: "relaying"}
+	data, err := json.Marshal(sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"port_forward_local":"relaying"`)) {
+		t.Errorf("PortForwardLocal missing from JSON: %s", data)
+	}
+	var got StatusData
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got != sd {
+		t.Errorf("round-trip mismatch: got %+v, want %+v", got, sd)
+	}
+}
+
 func TestStatsUpdateDataRoundTrip(t *testing.T) {
 	original := StatsUpdateData{RxBytes: 12345, TxBytes: 67890, Handshake: 1700000000}
 	data := MarshalData(original)

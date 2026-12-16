@@ -68,8 +68,11 @@ type StatusData struct {
 	// "UDP"). Empty when there is no live mapping. The UI must not claim
 	// a protocol the gateway did not grant.
 	ForwardedProto string `json:"forwarded_proto,omitempty"`
-	Username       string `json:"username,omitempty"`
-	PlanName       string `json:"plan_name,omitempty"`
+	// PortForwardLocal is the proxy-mode relay's local-delivery health:
+	// "relaying", "no-local-listener", or "" (tunnel mode / no forwarding).
+	PortForwardLocal string `json:"port_forward_local,omitempty"`
+	Username         string `json:"username,omitempty"`
+	PlanName         string `json:"plan_name,omitempty"`
 
 	// Live stats (M3). All optional: older daemons omit them and older
 	// clients ignore them.

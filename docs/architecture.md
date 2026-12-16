@@ -116,7 +116,7 @@ configured mode.
 | Local Agent (feature negotiation) | Yes (mTLS to `10.2.0.1:65432`) | No: features are requested in the certificate |
 | "Connected" means | Local Agent session established | WireGuard handshake **and** a DNS probe through the tunnel |
 | When the tunnel drops | Kill switch (if on) blocks non-VPN traffic | Proxy requests fail; nothing falls back to direct |
-| Port forwarding | NAT-PMP | Not in M1 (planned, M4) |
+| Port forwarding | NAT-PMP (host network) | NAT-PMP through the netstack + inbound relay to `127.0.0.1:P` |
 | Needs `nft`, D-Bus/DNS backend | `nft` if the kill switch is on | No |
 
 Both modes share the Proton API layer (`internal/api`: SRP login, server list,
@@ -258,6 +258,41 @@ rate-limit handling) with the same connected-check; the listeners remain bound
 meanwhile. Features requested through the certificate (NetShield, VPN
 Accelerator, Moderate NAT, port-forwarding flag) are honoured; the Local Agent,
 and therefore live feature negotiation, is not used in proxy mode.
+
+### Port forwarding (proxy mode)
+
+Port forwarding works in proxy mode as well as tunnel mode (spec §11). Because
+proxy mode has no OS network interface, both halves run inside the netstack, and
+each is isolated behind a seam exactly as the proxy servers are behind the
+`Dialer`.
+
+**Getting the port (NAT-PMP through the netstack).** The NAT-PMP exchange sits
+behind a `natPMPTransport` seam (`internal/vpn/portforward.go`). In tunnel mode
+the transport is the host `go-nat-pmp` client on the real network (unchanged).
+In proxy mode it is `netstackNATPMP` (`internal/vpn/natpmp_netstack.go`), a
+plain RFC-6886 client that speaks to the gateway on a fresh tunnel-side UDP
+socket supplied by `nsNATPMPDialer` (`internal/vpn/nslistener.go`). The
+`PortForwarder` drives the mapping and its renewal identically in both modes;
+only the transport differs, so tunnel-mode behaviour is untouched.
+
+**Delivering inbound traffic (the relay).** `proxy.Relay`
+(`internal/proxy/relay.go`) listens *inside* the tunnel on the forwarded port E
+and forwards to the user's local app on `127.0.0.1:E`. It reaches the network
+only through two seams: a `NetListener` for binding inside the tunnel (the
+netstack, via `nsListener`) and a `HostDialer` for dialing the local app on the
+real OS loopback (`net.Dial`). TCP is relayed per connection; UDP is relayed
+per peer through a NAT table with 60 s idle eviction. Like the proxy code, the
+relay never imports the VPN package.
+
+**Wiring.** Both are built in `doConnectProxy` when the certificate grants port
+forwarding, bound to the current netstack. `PortForwarder.onPort` fires whenever
+the mapped port *value* changes and calls `Relay.Retarget(port)`, which rebinds
+the inside-tunnel listeners to the new port; it is also primed once at startup
+in case a grant landed before the callback was registered. Like the proxy
+listeners, the forwarder and relay are rebuilt per tunnel (reconnect and smart
+fallback each create a fresh netstack) and torn down with the connection.
+Status surfaces the mapped port and whether a local app is bound to it — see the
+`pvpnctl status` `Port fwd:` line in [usage.md](usage.md#checking-status).
 
 ## 5. Platform layer
 

@@ -68,6 +68,31 @@ const (
 // errStopped aborts an attempt that is racing teardown.
 var errStopped = errors.New("port forwarder stopped")
 
+// natPMPTransport is the NAT-PMP exchange abstracted away from its
+// transport. Tunnel mode drives it over the host network (hostNATPMP,
+// wrapping go-nat-pmp); proxy mode will later inject a transport that
+// drives the same exchange through the in-process netstack, since the
+// gateway at 10.2.0.1 is unreachable from the host there.
+type natPMPTransport interface {
+	addPortMapping(proto string, internalPort, externalPort, lifetime int) (mappedExternal uint16, err error)
+}
+
+// hostNATPMP is the default transport: it issues NAT-PMP over the host OS
+// network via go-nat-pmp, exactly as before. This path is the tunnel-mode
+// behaviour and must not change.
+type hostNATPMP struct {
+	c *natpmp.Client
+}
+
+func (h hostNATPMP) addPortMapping(proto string, internalPort, externalPort, lifetime int) (uint16, error) {
+	res, err := h.c.AddPortMapping(proto, internalPort, externalPort, lifetime)
+	if err != nil {
+		// go-nat-pmp returns (nil, err) on failure; do not deref res.
+		return 0, err
+	}
+	return res.MappedExternalPort, nil
+}
+
 // PortForwarder manages NAT-PMP port mappings for the tunnel.
 //
 // Construction does not block: the first mapping attempt happens on the
@@ -87,19 +112,34 @@ type PortForwarder struct {
 	everMapped bool
 	stopped    bool
 
-	client   *natpmp.Client
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	stopOnce sync.Once
-	onLog    func(string)
+	transport natPMPTransport
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	stopOnce  sync.Once
+	onLog     func(string)
+
+	// onPort, if set, is called whenever the mapped port VALUE changes
+	// (including the transition to 0). Proxy mode uses it to retarget the
+	// inbound relay. It is fired outside pf.mu.
+	onPort func(uint16, string)
 }
 
 // NewPortForwarder starts port forwarding in the background and returns
-// immediately.
+// immediately. It uses the default host transport: NAT-PMP over the host
+// OS network, which is the tunnel-mode path.
 func NewPortForwarder(onLog func(string)) *PortForwarder {
+	return NewPortForwarderWithTransport(onLog, hostNATPMP{
+		c: natpmp.NewClientWithTimeout(net.ParseIP(natPMPGateway), natPMPTimeout),
+	})
+}
+
+// NewPortForwarderWithTransport is NewPortForwarder with an injected
+// NAT-PMP transport, so proxy mode can drive the exchange through the
+// netstack. It starts the same background loop.
+func NewPortForwarderWithTransport(onLog func(string), t natPMPTransport) *PortForwarder {
 	pf := &PortForwarder{
-		onLog:  onLog,
-		client: natpmp.NewClientWithTimeout(net.ParseIP(natPMPGateway), natPMPTimeout),
+		onLog:     onLog,
+		transport: t,
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -184,11 +224,10 @@ func (pf *PortForwarder) mapBoth() (port uint16, bothProtocols bool, err error) 
 		return 0, false, errStopped
 	}
 
-	udp, err := pf.client.AddPortMapping("udp", natPMPInternalPort, 0, natPMPLifetime)
+	port, err = pf.transport.addPortMapping("udp", natPMPInternalPort, 0, natPMPLifetime)
 	if err != nil {
 		return 0, false, err
 	}
-	port = udp.MappedExternalPort
 	if port == 0 {
 		return 0, false, fmt.Errorf("gateway returned port 0")
 	}
@@ -205,23 +244,26 @@ func (pf *PortForwarder) mapBoth() (port uint16, bothProtocols bool, err error) 
 	// external port would be new request semantics that some NAT-PMP
 	// implementations reject outright, which would downgrade the report
 	// to UDP-only on servers where this used to work.
-	tcp, terr := pf.client.AddPortMapping("tcp", natPMPInternalPort, 0, natPMPLifetime)
+	tcpPort, terr := pf.transport.addPortMapping("tcp", natPMPInternalPort, 0, natPMPLifetime)
 	if terr != nil {
 		return port, false, nil
 	}
-	if tcp.MappedExternalPort != port {
+	if tcpPort != port {
 		return port, false, nil
 	}
 	return port, true, nil
 }
 
 func (pf *PortForwarder) setPort(port uint16, both bool) (previous uint16) {
+	// Must not hold pf.mu across the onPort callback: the callback may run
+	// arbitrary caller code (e.g. retargeting the proxy relay). Capture
+	// what it needs under the lock, unlock explicitly, then fire.
 	pf.mu.Lock()
-	defer pf.mu.Unlock()
 	previous = pf.port
 	if pf.stopped {
 		// An attempt that was in flight when Stop ran must not resurrect
 		// a mapping teardown has already released.
+		pf.mu.Unlock()
 		return previous
 	}
 	pf.port = port
@@ -229,7 +271,36 @@ func (pf *PortForwarder) setPort(port uint16, both bool) (previous uint16) {
 	if port != 0 {
 		pf.everMapped = true
 	}
+
+	var (
+		cb        func(uint16, string)
+		protocols string
+	)
+	if port != previous {
+		cb = pf.onPort
+		switch {
+		case port == 0:
+			protocols = ""
+		case both:
+			protocols = "TCP+UDP"
+		default:
+			protocols = "UDP"
+		}
+	}
+	pf.mu.Unlock()
+
+	if cb != nil {
+		cb(port, protocols)
+	}
 	return previous
+}
+
+// SetOnPort registers a callback fired whenever the mapped port value
+// changes, including the transition to 0. It is fired outside pf.mu.
+func (pf *PortForwarder) SetOnPort(fn func(uint16, string)) {
+	pf.mu.Lock()
+	defer pf.mu.Unlock()
+	pf.onPort = fn
 }
 
 func (pf *PortForwarder) isStopped() bool {
@@ -297,7 +368,7 @@ func (pf *PortForwarder) Stop() {
 		case <-time.After(natPMPStopGrace):
 		}
 
-		if pf.client == nil {
+		if pf.transport == nil {
 			return
 		}
 		// Nothing to release only if we never held a mapping AND the loop
@@ -315,8 +386,8 @@ func (pf *PortForwarder) Stop() {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			pf.client.AddPortMapping("udp", 0, 0, 0)
-			pf.client.AddPortMapping("tcp", 0, 0, 0)
+			pf.transport.addPortMapping("udp", 0, 0, 0)
+			pf.transport.addPortMapping("tcp", 0, 0, 0)
 		}()
 		select {
 		case <-done:
