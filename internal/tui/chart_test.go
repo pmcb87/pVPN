@@ -15,9 +15,13 @@ func TestRenderThroughput_NonEmptyAndSafe(t *testing.T) {
 	if renderThroughput([]float64{1, 2}, []float64{1, 2}, 0, 0) != "" {
 		t.Fatal("expected empty output for non-positive dimensions")
 	}
-	// h must be >= 2 (one axis row + at least one graph row); h==1 must not panic.
+	// h must be >= 3: h==1 and h==2 must return "" (h==2 is the former
+	// "NaN"-axis path) and must not panic.
 	if renderThroughput([]float64{1, 2, 3}, []float64{3, 2, 1}, 20, 1) != "" {
-		t.Fatal("expected empty output for h<2")
+		t.Fatal("expected empty output for h<3 (h=1)")
+	}
+	if renderThroughput([]float64{1, 2, 3}, []float64{3, 2, 1}, 20, 2) != "" {
+		t.Fatal("expected empty output for h<3 (h=2)")
 	}
 }
 

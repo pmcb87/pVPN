@@ -30,8 +30,16 @@ type StatusModel struct {
 	err              error
 	spinnerIdx       int
 	mode             string
+	protocol         string
 	proxySocks5      string
 	proxyHTTP        string
+
+	// fromDaemon distinguishes a daemon-backed connection (full StatusData,
+	// real latency) from a standalone one (no latency source — the lat
+	// series is all zeros). The dashboard's latency row + sparkline render
+	// only when this is true. Set by the daemon connect paths, cleared by
+	// the standalone connect path and on disconnect.
+	fromDaemon bool
 
 	// Live stats (M3, §10). Zero/empty while unknown; each row is omitted
 	// until its value arrives, so an older daemon leaves the view unchanged.
@@ -104,6 +112,7 @@ func (m *StatusModel) SetConnected(info vpn.ConnectionInfo) {
 	m.forwardedPort = info.ForwardedPort
 	m.forwardedProto = info.ForwardedProto
 	m.portForwardLocal = info.PortForwardLocal
+	m.fromDaemon = false
 	m.err = nil
 }
 
@@ -117,8 +126,10 @@ func (m *StatusModel) SetDisconnected() {
 	m.portForwardLocal = ""
 	m.entryCountry = ""
 	m.mode = ""
+	m.protocol = ""
 	m.proxySocks5 = ""
 	m.proxyHTTP = ""
+	m.fromDaemon = false
 	m.rxRate = 0
 	m.txRate = 0
 	m.latencyMS = 0
@@ -159,6 +170,7 @@ func (m *StatusModel) SetConnectedDaemon(server, country, entryCountry string) {
 	if !wasConnected || m.connectedAt.IsZero() {
 		m.connectedAt = time.Now()
 	}
+	m.fromDaemon = true
 	m.err = nil
 }
 
@@ -172,6 +184,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.forwardedProto = data.ForwardedProto
 	m.portForwardLocal = data.PortForwardLocal
 	m.mode = data.Mode
+	m.protocol = data.Protocol
 	m.proxySocks5 = data.ProxySOCKS5
 	m.proxyHTTP = data.ProxyHTTP
 	m.rxRate = data.RxRate
@@ -189,6 +202,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 		ForwardedPort:  data.ForwardedPort,
 		ForwardedProto: data.ForwardedProto,
 	}
+	m.fromDaemon = true
 	if data.RxBytes > 0 || data.TxBytes > 0 {
 		m.stats = &vpn.PeerStats{
 			RxBytes:       data.RxBytes,
@@ -410,7 +424,10 @@ func (m StatusModel) viewConnecting() string {
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m StatusModel) viewConnected() string {
+// viewConnectedCompact is the original single-column connected card. It is the
+// fallback the dashboard drops to when the terminal is too small (see
+// useCompactStatus) or the composed dashboard would overflow the height budget.
+func (m StatusModel) viewConnectedCompact() string {
 	flag := countryFlag(m.country)
 	badge := StyleBadgeSuccess.Render(i18n.T("status.connected"))
 	title := lipgloss.JoinHorizontal(lipgloss.Center, badge, "  ", m.serverName)

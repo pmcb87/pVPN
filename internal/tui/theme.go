@@ -86,6 +86,23 @@ var (
 				Background(ColorSuccess).
 				Padding(0, 1).
 				Bold(true)
+
+	// Dashboard (connected Status view). StylePanelTitle heads each panel;
+	// StyleDownload/StyleUpload color the two throughput series and their
+	// rate labels; StyleSparkline tints the latency sparkline. All reuse the
+	// existing palette so the dashboard matches the rest of the TUI.
+	StylePanelTitle = lipgloss.NewStyle().
+			Foreground(ColorAccent).
+			Bold(true)
+
+	StyleDownload = lipgloss.NewStyle().
+			Foreground(ColorAccent)
+
+	StyleUpload = lipgloss.NewStyle().
+			Foreground(ColorSecondary)
+
+	StyleSparkline = lipgloss.NewStyle().
+			Foreground(ColorWarning)
 )
 
 // Feature badge for server features

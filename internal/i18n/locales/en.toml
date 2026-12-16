@@ -61,6 +61,10 @@ name = "English"
 "status.tearing_down" = "Tearing down VPN tunnel..."
 "status.not_connected" = "Not Connected"
 "status.select_server" = "Select a server to connect."
+"status.panel_throughput" = "Throughput"
+"status.panel_connection" = "Connection"
+"status.panel_live" = "Live"
+"status.waiting_traffic" = "Waiting for traffic…"
 
 # Servers. The sidebar is 22 columns wide and the connect button holds
 # 16, so keep those strings short.

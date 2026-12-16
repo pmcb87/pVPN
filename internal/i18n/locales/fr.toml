@@ -57,6 +57,10 @@ name = "Français"
 "status.tearing_down" = "Fermeture du tunnel VPN..."
 "status.not_connected" = "Non connecté"
 "status.select_server" = "Sélectionnez un serveur pour vous connecter."
+"status.panel_throughput" = "Débit"
+"status.panel_connection" = "Connexion"
+"status.panel_live" = "En direct"
+"status.waiting_traffic" = "En attente de trafic…"
 
 # Serveurs. Barre latérale : 22 colonnes ; bouton de connexion : 16 colonnes.
 # Garder ces chaînes courtes.

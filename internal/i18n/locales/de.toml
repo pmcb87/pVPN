@@ -59,6 +59,10 @@ name = "Deutsch"
 "status.tearing_down" = "VPN-Tunnel wird abgebaut..."
 "status.not_connected" = "Nicht verbunden"
 "status.select_server" = "Wähle einen Server zum Verbinden."
+"status.panel_throughput" = "Durchsatz"
+"status.panel_connection" = "Verbindung"
+"status.panel_live" = "Live"
+"status.waiting_traffic" = "Warte auf Datenverkehr…"
 
 # Server (Seitenleiste: 22 Spalten, Verbinden-Knopf: 16)
 "servers.search_placeholder" = "suchen..."
