@@ -143,6 +143,14 @@ name = "Deutsch"
 "settings.profiles_help" = "[↑/↓] — [Enter] Verbinden — [e] Bearb. — [n] Neu — [d] Löschen"
 "settings.profiles_empty" = "Noch keine Profile. [n] zum Hinzufügen."
 
+# Persistente Fußzeile mit Tastenkürzeln
+"footer.close_ui" = "Strg+C schließt UI (VPN bleibt aktiv)"
+"footer.quit_standalone" = "Strg+C trennen & beenden"
+"footer.disconnect" = "d trennen"
+"footer.back" = "d zurück"
+"footer.refresh" = "r aktualisieren"
+"footer.standalone_note" = "eigenständig — pvpnd für Hintergrund-VPN starten"
+
 [countries]
 AD = "Andorra"
 AE = "VAE"

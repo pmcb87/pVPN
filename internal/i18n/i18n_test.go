@@ -29,7 +29,7 @@ func TestLocalesParse(t *testing.T) {
 }
 
 // keyRe matches the string literals in the TUI that are i18n keys.
-var keyRe = regexp.MustCompile(`"((?:nav|app|login|status|servers|settings)\.[a-z0-9_.]+)"`)
+var keyRe = regexp.MustCompile(`"((?:nav|app|login|status|servers|settings|footer)\.[a-z0-9_.]+)"`)
 
 // usedKeys collects every catalog key the TUI source refers to.
 func usedKeys(t *testing.T) map[string]bool {

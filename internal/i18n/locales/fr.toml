@@ -142,6 +142,14 @@ name = "Français"
 "settings.profiles_help" = "[▼/▲] — [Entrée] Connecter — [e] Modifier — [n] Nouv. — [d] Suppr."
 "settings.profiles_empty" = "Aucun profil. Appuyez sur [n] pour en ajouter."
 
+# Barre de raccourcis persistante
+"footer.close_ui" = "Ctrl+C fermer l'UI (VPN actif)"
+"footer.quit_standalone" = "Ctrl+C déconnecter & quitter"
+"footer.disconnect" = "d déconnecter"
+"footer.back" = "d retour"
+"footer.refresh" = "r actualiser"
+"footer.standalone_note" = "autonome — lancez pvpnd pour un VPN en arrière-plan"
+
 [countries]
 AD = "Andorre"
 AE = "Émirats arabes unis"
