@@ -61,6 +61,32 @@ func TestRateFromDelta(t *testing.T) {
 	}
 }
 
+func TestSampleStandalone(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	// normal interval
+	rx, tx := sampleStandalone(0, 0, 2000, 400, t0, t0.Add(2*time.Second))
+	if rx != 1000 || tx != 200 {
+		t.Fatalf("got %v,%v want 1000,200", rx, tx)
+	}
+	// first sample: zero prevAt → treat as no previous sample → 0,0 (no spike)
+	if rx, tx := sampleStandalone(0, 0, 999999, 999999, time.Time{}, t0); rx != 0 || tx != 0 {
+		t.Fatalf("first-sample got %v,%v want 0,0", rx, tx)
+	}
+}
+
+func TestDueForSample(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	if !dueForSample(time.Time{}, t0) {
+		t.Fatal("zero last must be due")
+	}
+	if !dueForSample(t0, t0.Add(2*time.Second)) {
+		t.Fatal("2s elapsed must be due")
+	}
+	if dueForSample(t0, t0.Add(200*time.Millisecond)) {
+		t.Fatal("200ms must NOT be due")
+	}
+}
+
 func eqF(a, b []float64) bool {
 	if len(a) != len(b) {
 		return false
