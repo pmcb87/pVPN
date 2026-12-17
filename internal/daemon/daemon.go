@@ -998,7 +998,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 	d.cfg.Save()
 
 	// Start stats broadcast + latency probe tickers
-	go d.broadcastStats()
+	go d.broadcastStats(conn)
 	go d.probeLatencyLoop(conn)
 
 	return nil
@@ -1258,7 +1258,7 @@ func (d *Daemon) broadcast(evt *ipc.Event) {
 	}
 }
 
-func (d *Daemon) broadcastStats() {
+func (d *Daemon) broadcastStats(conn *vpn.Connection) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
@@ -1268,11 +1268,11 @@ func (d *Daemon) broadcastStats() {
 			return
 		case <-ticker.C:
 			d.mu.RLock()
-			conn := d.conn
+			cur := d.conn
 			d.mu.RUnlock()
 
-			if conn == nil {
-				return
+			if cur == nil || cur != conn {
+				return // disconnected or superseded by a newer connection
 			}
 
 			// During reconnection, keep the goroutine alive but skip stats.
