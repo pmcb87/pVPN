@@ -61,6 +61,7 @@ name = "Français"
 "status.panel_connection" = "Connexion"
 "status.panel_live" = "En direct"
 "status.waiting_traffic" = "En attente de trafic…"
+"status.proxy_needs_daemon" = "Le mode proxy nécessite le démon pvpnd — démarrez-le ou réglez le mode de connexion sur Tunnel."
 
 # Serveurs. Barre latérale : 22 colonnes ; bouton de connexion : 16 colonnes.
 # Garder ces chaînes courtes.

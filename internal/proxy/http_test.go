@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -288,4 +289,71 @@ func TestHTTPIdleTimeoutIsCleanClose(t *testing.T) {
 	if err := waitReturn(t, errc); err != nil {
 		t.Fatalf("idle timeout returned %v, want nil", err)
 	}
+}
+
+// TestHTTPUpgradeRelaysBidirectionally proves a 101 Switching Protocols over a
+// plain absolute-URI request (a) forwards the client's Upgrade headers to the
+// origin so it can switch, and (b) splices the two connections afterward so the
+// upgraded byte stream flows both ways, instead of closing after the handshake.
+func TestHTTPUpgradeRelaysBidirectionally(t *testing.T) {
+	fd := newFakeDialer()
+	originUpgrade := make(chan string, 1)
+	fd.handler = func(o net.Conn) {
+		defer func() { _ = o.Close() }()
+		obr := bufio.NewReader(o)
+		req, err := http.ReadRequest(obr)
+		if err != nil {
+			originUpgrade <- "read-error"
+			return
+		}
+		originUpgrade <- req.Header.Get("Upgrade")
+		// Accept the upgrade, then echo whatever the client sends afterward.
+		_, _ = io.WriteString(o, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_, _ = io.Copy(o, obr)
+	}
+	client, errc := serveHTTP(t, provide(fd))
+
+	mustWrite(t, client, []byte("GET http://example.test/ws HTTP/1.1\r\nHost: example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+
+	_ = client.SetReadDeadline(time.Now().Add(testTimeout))
+	cbr := bufio.NewReader(client)
+	status, err := cbr.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read 101 status line: %v", err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("status line = %q, want 101", status)
+	}
+	sawUpgrade := false
+	for {
+		line, err := cbr.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read 101 header: %v", err)
+		}
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(line), "upgrade:") {
+			sawUpgrade = true
+		}
+	}
+	if !sawUpgrade {
+		t.Fatalf("101 response to client is missing the Upgrade header")
+	}
+	// The origin must have seen the Upgrade request header (the forward path no
+	// longer strips it).
+	if u := <-originUpgrade; u != "websocket" {
+		t.Fatalf("origin saw Upgrade=%q, want websocket", u)
+	}
+	// The connection is now a raw bidirectional pipe: send, expect the echo.
+	mustWrite(t, client, []byte("ping"))
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(cbr, got); err != nil {
+		t.Fatalf("read echo: %v", err)
+	}
+	if string(got) != "ping" {
+		t.Fatalf("relayed echo = %q, want ping", got)
+	}
+	_ = client.Close()
+	_ = waitReturn(t, errc)
 }

@@ -65,6 +65,7 @@ name = "English"
 "status.panel_connection" = "Connection"
 "status.panel_live" = "Live"
 "status.waiting_traffic" = "Waiting for traffic…"
+"status.proxy_needs_daemon" = "Proxy mode needs the pvpnd daemon — start it, or set the connection mode to Tunnel."
 
 # Servers. The sidebar is 22 columns wide and the connect button holds
 # 16, so keep those strings short.

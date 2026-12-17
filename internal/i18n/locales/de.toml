@@ -63,6 +63,7 @@ name = "Deutsch"
 "status.panel_connection" = "Verbindung"
 "status.panel_live" = "Live"
 "status.waiting_traffic" = "Warte auf Datenverkehr…"
+"status.proxy_needs_daemon" = "Der Proxy-Modus benötigt den pvpnd-Dienst – starte ihn oder stelle den Verbindungsmodus auf Tunnel."
 
 # Server (Seitenleiste: 22 Spalten, Verbinden-Knopf: 16)
 "servers.search_placeholder" = "suchen..."

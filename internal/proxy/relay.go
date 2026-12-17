@@ -326,7 +326,18 @@ func (r *Relay) udpReader(g *relayGen, peer net.Addr, flow *udpFlow) {
 		n, err := flow.host.Read(buf)
 		if n > 0 {
 			if _, werr := g.udp.WriteTo(buf[:n], peer); werr != nil {
-				return // tunnel UDP socket closed
+				// Tunnel-side send failed. Drop this flow and close its host
+				// socket so it does not linger half-dead (app sees inbound, its
+				// replies go nowhere) until idle eviction; a later datagram from
+				// the same peer then starts a fresh flow.
+				key := peer.String()
+				g.natMu.Lock()
+				if g.nat[key] == flow {
+					delete(g.nat, key)
+				}
+				g.natMu.Unlock()
+				_ = flow.host.Close()
+				return
 			}
 			g.natMu.Lock()
 			flow.last = time.Now()
