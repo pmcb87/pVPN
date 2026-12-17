@@ -50,17 +50,17 @@ name = "Français"
 "status.latency" = "Latence"
 "status.exit_ip" = "IP de sortie"
 "status.proxy_active" = "Conn. proxy"
-"status.help_connected" = "[d] Déconnecter — [r] Actualiser les stats"
 "status.failed" = "Échec de la connexion"
-"status.help_error" = "[Échap] Retour — [2] Serveurs — [3] Paramètres"
 "status.reconnecting" = "Reconnexion..."
 "status.connection_lost" = "Connexion perdue. Tentative de reconnexion..."
-"status.help_reconnecting" = "[d] Annuler et déconnecter"
 "status.disconnecting" = "Déconnexion..."
 "status.tearing_down" = "Fermeture du tunnel VPN..."
 "status.not_connected" = "Non connecté"
 "status.select_server" = "Sélectionnez un serveur pour vous connecter."
-"status.help_disconnected" = "Appuyez sur [2] pour parcourir les serveurs."
+"status.panel_throughput" = "Débit"
+"status.panel_connection" = "Connexion"
+"status.panel_live" = "En direct"
+"status.waiting_traffic" = "En attente de trafic…"
 
 # Serveurs. Barre latérale : 22 colonnes ; bouton de connexion : 16 colonnes.
 # Garder ces chaînes courtes.
@@ -141,6 +141,14 @@ name = "Français"
 "settings.profiles_warning" = "Ignoré %s (%s) : %s"
 "settings.profiles_help" = "[▼/▲] — [Entrée] Connecter — [e] Modifier — [n] Nouv. — [d] Suppr."
 "settings.profiles_empty" = "Aucun profil. Appuyez sur [n] pour en ajouter."
+
+# Barre de raccourcis persistante
+"footer.close_ui" = "Ctrl+C fermer l'UI (VPN actif)"
+"footer.quit_standalone" = "Ctrl+C déconnecter & quitter"
+"footer.disconnect" = "d déconnecter"
+"footer.back" = "d retour"
+"footer.refresh" = "r actualiser"
+"footer.standalone_note" = "autonome — lancez pvpnd pour un VPN en arrière-plan"
 
 [countries]
 AD = "Andorre"

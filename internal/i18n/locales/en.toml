@@ -54,17 +54,17 @@ name = "English"
 "status.latency" = "Latency"
 "status.exit_ip" = "Exit IP"
 "status.proxy_active" = "Proxied conns"
-"status.help_connected" = "[d] Disconnect — [r] Refresh stats"
 "status.failed" = "Connection Failed"
-"status.help_error" = "[d]/[Esc] Back to servers — [2] Servers — [3] Settings"
 "status.reconnecting" = "Reconnecting..."
 "status.connection_lost" = "Connection lost. Attempting to reconnect..."
-"status.help_reconnecting" = "[d] Cancel and disconnect"
 "status.disconnecting" = "Disconnecting..."
 "status.tearing_down" = "Tearing down VPN tunnel..."
 "status.not_connected" = "Not Connected"
 "status.select_server" = "Select a server to connect."
-"status.help_disconnected" = "Press [2] to browse servers."
+"status.panel_throughput" = "Throughput"
+"status.panel_connection" = "Connection"
+"status.panel_live" = "Live"
+"status.waiting_traffic" = "Waiting for traffic…"
 
 # Servers. The sidebar is 22 columns wide and the connect button holds
 # 16, so keep those strings short.
@@ -145,6 +145,14 @@ name = "English"
 "settings.profiles_warning" = "Skipped %s (%s): %s"
 "settings.profiles_help" = "[↑/↓] Move — [Enter] Connect — [e] Edit — [n] New — [d] Delete"
 "settings.profiles_empty" = "No profiles yet. Press [n] to add one."
+
+# Persistent footer hotkey bar
+"footer.close_ui" = "Ctrl+C close UI (VPN stays up)"
+"footer.quit_standalone" = "Ctrl+C disconnect & quit"
+"footer.disconnect" = "d disconnect"
+"footer.back" = "d back"
+"footer.refresh" = "r refresh"
+"footer.standalone_note" = "standalone — run pvpnd for background VPN"
 
 [countries]
 AD = "Andorra"

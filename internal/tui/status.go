@@ -30,8 +30,16 @@ type StatusModel struct {
 	err              error
 	spinnerIdx       int
 	mode             string
+	protocol         string
 	proxySocks5      string
 	proxyHTTP        string
+
+	// fromDaemon distinguishes a daemon-backed connection (full StatusData,
+	// real latency) from a standalone one (no latency source — the lat
+	// series is all zeros). The dashboard's latency row + sparkline render
+	// only when this is true. Set by the daemon connect paths, cleared by
+	// the standalone connect path and on disconnect.
+	fromDaemon bool
 
 	// Live stats (M3, §10). Zero/empty while unknown; each row is omitted
 	// until its value arrives, so an older daemon leaves the view unchanged.
@@ -40,13 +48,52 @@ type StatusModel struct {
 	latencyMS   int64  // DNS-probe RTT to the tunnel DNS
 	exitIP      string // connected server's listed exit IP
 	proxyActive int    // open proxied connections (proxy mode)
+
+	// Rolling throughput/latency samples for the (future) graph. Fed live
+	// from the daemon poll and the standalone byte-counter delta; a later
+	// task renders hist. lastRx/lastTx/lastSampleAt back the standalone
+	// delta computation.
+	hist         rateHistory
+	lastSampleAt time.Time
+	lastRx       int64
+	lastTx       int64
 }
+
+// defaultHistCap is the ring's INITIAL capacity only. SetSize resizes it to
+// throughputInnerWidth(w) on the first WindowSizeMsg, so 120 is not the live
+// window — it just bounds the buffer until the terminal width is known.
+const defaultHistCap = 120
+
+// histSampleInterval is the graph-sample cadence, independent of tick
+// frequency. It is just under the 2s TickCmd interval so a legitimate ~2s
+// tick always passes but sub-interval duplicate/overlapping ticks are dropped.
+const histSampleInterval = 1500 * time.Millisecond
+
+// dueForSample reports whether enough real time has elapsed since the last
+// graph sample. A zero `last` (first sample / after disconnect) is always due.
+func dueForSample(last, now time.Time) bool { return now.Sub(last) >= histSampleInterval }
 
 func NewStatusModel() StatusModel {
-	return StatusModel{state: "disconnected"}
+	return StatusModel{state: "disconnected", hist: newRateHistory(defaultHistCap)}
 }
 
-func (m *StatusModel) SetSize(w, h int) { m.width = w; m.height = h }
+// throughputInnerWidth returns a reasonable inner width for the (future)
+// throughput panel: the content width minus box chrome, clamped to a sane
+// minimum. It bounds how many samples the graph can show; the later
+// dashboard task owns exact panel geometry.
+func throughputInnerWidth(w int) int {
+	n := w - 4 // borders/padding budget; the later dashboard task may refine this
+	if n < 10 {
+		n = 10
+	}
+	return n
+}
+
+func (m *StatusModel) SetSize(w, h int) {
+	m.width = w
+	m.height = h
+	m.hist.resize(throughputInnerWidth(w))
+}
 
 func (m *StatusModel) SetConnecting(name, country string) {
 	m.state = "connecting"
@@ -65,6 +112,7 @@ func (m *StatusModel) SetConnected(info vpn.ConnectionInfo) {
 	m.forwardedPort = info.ForwardedPort
 	m.forwardedProto = info.ForwardedProto
 	m.portForwardLocal = info.PortForwardLocal
+	m.fromDaemon = false
 	m.err = nil
 }
 
@@ -78,13 +126,29 @@ func (m *StatusModel) SetDisconnected() {
 	m.portForwardLocal = ""
 	m.entryCountry = ""
 	m.mode = ""
+	m.protocol = ""
 	m.proxySocks5 = ""
 	m.proxyHTTP = ""
+	m.fromDaemon = false
 	m.rxRate = 0
 	m.txRate = 0
 	m.latencyMS = 0
 	m.exitIP = ""
 	m.proxyActive = 0
+	m.hist.clear()
+	m.lastSampleAt = time.Time{}
+	m.lastRx = 0
+	m.lastTx = 0
+}
+
+// sampleStandalone computes this interval's byte/sec rates from the previous
+// counters over real elapsed time. A zero prevAt means no previous sample yet,
+// so it returns 0,0 (avoids a huge spike on the first tick).
+func sampleStandalone(prevRx, prevTx, nowRx, nowTx int64, prevAt, now time.Time) (rx, tx float64) {
+	if prevAt.IsZero() {
+		return 0, 0
+	}
+	return rateFromDelta(prevRx, prevTx, nowRx, nowTx, now.Sub(prevAt))
 }
 
 // Daemon mode setters
@@ -106,6 +170,7 @@ func (m *StatusModel) SetConnectedDaemon(server, country, entryCountry string) {
 	if !wasConnected || m.connectedAt.IsZero() {
 		m.connectedAt = time.Now()
 	}
+	m.fromDaemon = true
 	m.err = nil
 }
 
@@ -119,6 +184,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.forwardedProto = data.ForwardedProto
 	m.portForwardLocal = data.PortForwardLocal
 	m.mode = data.Mode
+	m.protocol = data.Protocol
 	m.proxySocks5 = data.ProxySOCKS5
 	m.proxyHTTP = data.ProxyHTTP
 	m.rxRate = data.RxRate
@@ -136,6 +202,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 		ForwardedPort:  data.ForwardedPort,
 		ForwardedProto: data.ForwardedProto,
 	}
+	m.fromDaemon = true
 	if data.RxBytes > 0 || data.TxBytes > 0 {
 		m.stats = &vpn.PeerStats{
 			RxBytes:       data.RxBytes,
@@ -225,6 +292,13 @@ func (m StatusModel) UpdateDaemon(msg tea.Msg, dc *ipc.Client) (StatusModel, tea
 		if msg.stats != nil {
 			m.SetDaemonStats(msg.stats.RxBytes, msg.stats.TxBytes, msg.stats.Handshake)
 			m.SetDaemonRates(msg.stats.RxRate, msg.stats.TxRate, msg.stats.LatencyMS)
+			// Keep the live rate numbers fresh every poll, but sample the
+			// graph at a fixed cadence so overlapping tick loops can't push
+			// multiple points per interval.
+			if now := time.Now(); dueForSample(m.lastSampleAt, now) {
+				m.hist.push(float64(m.rxRate), float64(m.txRate), float64(m.latencyMS))
+				m.lastSampleAt = now
+			}
 			// The port mapping is acquired in the background and can lapse
 			// mid-session, so it has to be refreshed on every poll rather
 			// than sampled once at connect time.
@@ -286,6 +360,20 @@ func (m StatusModel) Update(msg tea.Msg, conn *vpn.Connection) (StatusModel, tea
 			if stats, err := conn.Stats(); err == nil {
 				m.stats = stats
 			}
+			// Standalone has no daemon-computed rates: derive them from the
+			// byte-counter delta over real elapsed time and feed the graph.
+			// Sample at a fixed cadence so overlapping tick loops can't reset
+			// lastSampleAt mid-interval or push bogus ~0-rate deltas computed
+			// over microsecond-apart ticks.
+			if m.stats != nil {
+				if now := time.Now(); dueForSample(m.lastSampleAt, now) {
+					rx, tx := sampleStandalone(m.lastRx, m.lastTx, m.stats.RxBytes, m.stats.TxBytes, m.lastSampleAt, now)
+					m.rxRate = int64(rx)
+					m.txRate = int64(tx)
+					m.lastRx, m.lastTx, m.lastSampleAt = m.stats.RxBytes, m.stats.TxBytes, now
+					m.hist.push(rx, tx, 0) // no latency source in standalone → 0
+				}
+			}
 			// Same reason as the daemon path above: the mapping arrives
 			// after connect and can lapse, so re-read it every tick.
 			info := conn.Info()
@@ -301,6 +389,9 @@ func (m StatusModel) Update(msg tea.Msg, conn *vpn.Connection) (StatusModel, tea
 	}
 	return m, nil
 }
+
+// State reports the StatusModel's current state string (connected, error, ...).
+func (m StatusModel) State() string { return m.state }
 
 func (m StatusModel) View() string {
 	switch m.state {
@@ -333,7 +424,10 @@ func (m StatusModel) viewConnecting() string {
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m StatusModel) viewConnected() string {
+// viewConnectedCompact is the original single-column connected card. It is the
+// fallback the dashboard drops to when the terminal is too small (see
+// useCompactStatus) or the composed dashboard would overflow the height budget.
+func (m StatusModel) viewConnectedCompact() string {
 	flag := countryFlag(m.country)
 	badge := StyleBadgeSuccess.Render(i18n.T("status.connected"))
 	title := lipgloss.JoinHorizontal(lipgloss.Center, badge, "  ", m.serverName)
@@ -402,8 +496,6 @@ func (m StatusModel) viewConnected() string {
 		rows = append(rows, live...)
 	}
 
-	rows = append(rows, "", StyleHelp.Render(i18n.T("status.help_connected")))
-
 	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	box := StyleActiveBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -412,8 +504,7 @@ func (m StatusModel) viewConnected() string {
 func (m StatusModel) viewError() string {
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		StyleError.Render(i18n.T("status.failed")), "",
-		StyleNormal.Render(m.err.Error()), "",
-		StyleHelp.Render(i18n.T("status.help_error")),
+		StyleNormal.Render(m.err.Error()),
 	)
 	box := StyleBox.Width(60).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -428,8 +519,6 @@ func (m StatusModel) viewReconnecting() string {
 		kvRow(i18n.T("status.server"), fmt.Sprintf("%s %s", flag, m.serverName)),
 		"",
 		StyleDim.Render(i18n.T("status.connection_lost")),
-		"",
-		StyleHelp.Render(i18n.T("status.help_reconnecting")),
 	)
 	box := StyleBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
@@ -447,8 +536,7 @@ func (m StatusModel) viewDisconnecting() string {
 func (m StatusModel) viewDisconnected() string {
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		StyleTitle.Render(i18n.T("status.not_connected")), "",
-		StyleDim.Render(i18n.T("status.select_server")), "",
-		StyleHelp.Render(i18n.T("status.help_disconnected")),
+		StyleDim.Render(i18n.T("status.select_server")),
 	)
 	box := StyleBox.Width(50).Render(content)
 	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)

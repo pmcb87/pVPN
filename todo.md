@@ -89,6 +89,57 @@ These require a real Proton account and root on macOS; staged but unverified by 
 - [ ] go-vpn-lib `AgentConnection.Close()` crashes the process (cgo) when closing over a dead/wedged tunnel. This is the underlying defect behind the shutdown saga above — the daemon now restores the network *before* triggering it, so it's harmless, but the process still dies ungracefully (never reaches `os.Exit(0)`) on a wedged Ctrl-C. Options: skip the graceful teardown entirely on shutdown (clean exit, lose the graceful Local-Agent close), or raise it upstream (YourDoritos/pVPN vendors go-vpn-lib). Low priority — cosmetic now.
 - [ ] macOS network/sleep monitors THRASH. On-device the daemon logged "System resumed from sleep, checking connection..." every 1–2s for minutes (faster than the 5s sleep ticker → it's the NET monitor's `onNetworkChange` firing on repeated interface/address events, not only the sleep monitor; `shouldTriggerRouteEvent` does not pid-filter `RTM_IFINFO`/`RTM_NEWADDR`). Each runs a health check + `RefreshLANSnapshot` — harmless individually, but the volume fed reconnect churn AND is what wedged `Stop()` (now survived via the bounded shutdown above, but the thrash itself should be fixed). Investigate `internal/daemon/netevents_darwin.go` (interface/addr event filtering + debounce) and the clock-jump detector. Separately, each such line is logged twice (OnLog mirror + broadcast) — dedupe.
 
+## Richer TUI (btop/abtop-inspired) — post-M4, net-new scope
+Not part of the original M0–M4 roadmap; came out of a UX discussion. The TUI is on
+Bubble Tea + Lip Gloss + `bubbles` (only `textinput` used today), and the daemon already
+streams rx/tx rate, latency and exit IP (M3 live stats) + a 2s status tick — so this is
+almost entirely a presentation change, not new plumbing.
+- **Tier 1 — ✅ IMPLEMENTED on branch `feat/richer-tui-tier1` (pending manual verification +
+  screenshot refresh):** a live up/down throughput graph on
+  the Status view, a latency sparkline, and a persistent footer hotkey bar (the footer also
+  delivers the earlier quit-hint / no-daemon UX polish, so that is folded in here rather than
+  shipped separately). Enrich the Status tab in place; keep the centered card for
+  connecting / reconnecting / error. ~medium lift. Shipped: header strip (badge · server+flag ·
+  entry→exit route · duration), dual-series braille throughput graph (↓/↑) with rate labels +
+  compact y-axis ("Waiting for traffic…" until samples arrive; daemon + standalone), daemon-only
+  latency sparkline, side-by-side Connection/Live panels, state-aware footer hotkey bar on every
+  tab, compact-card fallback on small terminals. Charting via `NimbleMarkets/ntcharts`, isolated
+  to `internal/tui/chart.go`. en/de/fr strings added for the new panel/footer keys.
+- **Tier 2 — POTENTIAL (documented, not scheduled):** denser Status panel grid with gradient
+  meters (server-load bar, NetShield indicator, latency→quality gauge) and a richer, sortable
+  Servers table via `bubbles/table` (colored load bars, feature badges, sort by load/latency).
+  The Servers-table refactor is the biggest chunk — `internal/tui/servers.go` is ~992 lines
+  and load-bearing (filters, search, save-as-profile `S`, VPN-state coloring), so swapping the
+  renderer must preserve all of it. ~large lift; needs its own brainstorm/spec when picked up.
+- **Deferred by choice:** Tier 3 (full btop-style multi-panel dashboard with reflow/presets) —
+  diminishing returns for a VPN, whose data is mostly static once connected.
+- Cross-cutting for either tier: en/de/fr i18n parity for any new strings (there is a German-
+  complete parity test); a braille/terminal fallback; and any chart dependency goes through
+  `go mod tidy` / govulncheck / lint on both GOOS.
+
+**Tier 1 follow-ups (pre-existing issues surfaced during the Tier 1 build — non-blocking):**
+- [ ] **Overlapping tick loops in `internal/tui/app.go`.** Multiple independent `TickCmd`
+  emitters (Connect / Connected / the `1`-press) plus a shared spinner/stats `tickMsg` type
+  cause several concurrent poll/render loops after a connect. Pre-existing; now benign for the
+  throughput graph because Tier 1's sampling is throttled (`dueForSample` in `status.go`), but it
+  still wastes daemon polls and renders. Fix idea: a single-loop guard (a `ticking bool`) or a
+  dedicated stats-poll message type distinct from the spinner tick.
+- [ ] **Compact Status card can overflow at very short terminal heights.** `internal/tui/status.go`'s
+  `viewConnectedCompact` renders ~22 rows for a rich daemon connection; `lipgloss.Place` centers
+  but does not clip, so at model heights ~12–20 it can spill below the footer. Pre-existing
+  (unchanged by this feature). Fix idea: clip/trim the compact card to the height budget.
+- [ ] **Status screenshot needs regenerating on a real terminal with a live connection.** The
+  `assets/tui-status.png` (and the `tui-grid.png` montage) predate the dashboard and were left
+  untouched this pass. `tools/screenshot` renders the TUI models through their **exported** entry
+  points only, but the graph's rate-history ring (`rateHistory.push`), the `fromDaemon`+latency
+  state behind the sparkline, and the footer (`renderFooter`, composed only in `App.View`) are all
+  unexported and only populated by live `Update` ticks — so a headless regen produces an **empty**
+  dashboard (graph reads "Waiting for traffic…", no sparkline, no footer). Regenerating headlessly
+  would commit a misleading image, so it was deferred rather than faked. Recapture on a real
+  terminal with a live daemon-mode connection (populated graph + latency sparkline + footer), then
+  rerun `tools/screenshot/compose.sh` to rebuild the PNGs/grid. (Fixing this properly would mean
+  adding exported screenshot hooks to `internal/tui` — out of scope for a docs-only task.)
+
 ## Ideas / later (spec §16 — out of current scope)
 - Per-app isolation on Linux (network namespaces, `pvpnctl exec`).
 - ProxyBridge integration on macOS (profiles that write ProxyBridge rules → per-app routing for GUI apps).

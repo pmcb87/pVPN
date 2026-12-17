@@ -29,7 +29,7 @@ func TestLocalesParse(t *testing.T) {
 }
 
 // keyRe matches the string literals in the TUI that are i18n keys.
-var keyRe = regexp.MustCompile(`"((?:nav|app|login|status|servers|settings)\.[a-z0-9_.]+)"`)
+var keyRe = regexp.MustCompile(`"((?:nav|app|login|status|servers|settings|footer)\.[a-z0-9_.]+)"`)
 
 // usedKeys collects every catalog key the TUI source refers to.
 func usedKeys(t *testing.T) map[string]bool {
@@ -155,16 +155,12 @@ func TestPlaceholdersMatch(t *testing.T) {
 // the sidebar's connect button. Keep in step with the widths in
 // internal/tui (StyleBox padding is 2 per side).
 var fitLimits = map[string]int{
-	"login.help":               52, // login box, 56
-	"status.help_connected":    46, // status box, 50
-	"status.help_reconnecting": 46,
-	"status.help_disconnected": 46,
-	"status.help_error":        56, // error box, 60
-	"settings.help":            66, // settings box, 70
-	"settings.help_language":   52, // language picker, 56
-	"servers.btn_connecting":   16, // connect button
-	"servers.btn_change":       16,
-	"servers.btn_connect":      16,
+	"login.help":             52, // login box, 56
+	"settings.help":          66, // settings box, 70
+	"settings.help_language": 52, // language picker, 56
+	"servers.btn_connecting": 16, // connect button
+	"servers.btn_change":     16,
+	"servers.btn_connect":    16,
 }
 
 // A key-hint line that wraps splits a "[key] action" pair across two

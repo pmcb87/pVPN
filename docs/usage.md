@@ -13,6 +13,7 @@ For how it works internally, see [architecture.md](architecture.md).
 >   so you do not need to pass `--mode` (see [Settings](#settings)).
 
 Contents: [Install](#install) · [Where things live](#where-things-live) ·
+[Launching the TUI](#launching-the-tui) ·
 [First-time login](#first-time-login) · [Connecting](#connecting) ·
 [Pointing apps at the proxy](#pointing-apps-at-the-proxy) ·
 [Port forwarding](#port-forwarding) ·
@@ -88,9 +89,65 @@ of that group can use and edit them. The socket is `0660` in that group
 (root-only if the group is missing). On macOS the group is `admin`, which every
 administrator account is already in.
 
+## Launching the TUI
+
+Run `pvpn` as your normal user — **no `sudo`**:
+
+```bash
+pvpn
+```
+
+That opens the terminal UI. It talks to the `pvpnd` daemon over a Unix socket,
+so the daemon has to be running first:
+
+- **Installed via the installer** (systemd on Linux, launchd on macOS): `pvpnd`
+  starts automatically at boot — there is nothing to do, just run `pvpn`.
+- **Running from source or by hand:** start the daemon first with `sudo pvpnd`
+  (it needs root), then run `pvpn` in another shell.
+
+To reach the socket you must be in the `pvpn` group on Linux, or an admin user
+on macOS (the installer sets this up). If `pvpn` cannot reach the daemon it says
+so on startup — see [Troubleshooting](#troubleshooting).
+
+Press **`Ctrl+C`** to close the TUI. In the normal daemon setup this only exits
+the UI — **the VPN stays connected** in the background; reopen `pvpn` any time.
+Everything the TUI does is also scriptable with `pvpnctl` (see
+[Connecting](#connecting)). Run `pvpn --help` for its few flags.
+
+### The Status dashboard
+
+While connected, the Status tab is a live dashboard rather than a static card:
+
+- A **header strip** — the connection badge, the server and country (with
+  flag), the entry→exit route when you are on Secure Core, and the connection
+  duration.
+- A **throughput graph** — a dual-series braille line of download (`↓`) and
+  upload (`↑`) rate, with the current rates labelled above it and a compact
+  rate scale down the side. It reads **"Waiting for traffic…"** until the first
+  samples arrive, and is drawn in both tunnel/daemon and standalone mode.
+- A **latency sparkline** beside the latency row — **daemon mode only**; a
+  standalone `pvpn` has no latency source, so the row and sparkline are omitted.
+- **Connection** and **Live** info panels side by side: server IP, protocol and
+  mode (or, in proxy mode, the SOCKS5/HTTP listener addresses and the
+  kill-switch-n/a note), the exit IP, byte totals, the forwarded port, and the
+  proxied-connection count.
+
+On a narrow or short terminal the dashboard falls back to the earlier
+single-column compact card.
+
+A **footer hotkey bar** is pinned to the bottom of every tab and is
+state-aware. It always shows the quit hint — in the normal daemon setup
+**`Ctrl+C close UI (VPN stays up)`**, so closing the TUI leaves the VPN
+connected in the background (reopen `pvpn` any time); running `pvpn`
+standalone instead shows **`Ctrl+C disconnect & quit`** plus a note to run
+`pvpnd` for a background VPN. After the quit hint come the context keys for the
+current view (`d disconnect` / `d back`, `r refresh`). The per-view key hints
+now live here, in the footer, rather than in each card.
+
 ## First-time login
 
-Easiest: run `pvpn` (the TUI). It opens on a login screen; enter your Proton
+Easiest: open the TUI with `pvpn` (see [Launching the TUI](#launching-the-tui)) —
+the first screen is a login screen; enter your Proton
 credentials (and a 2FA code if enabled). The session is saved encrypted and
 survives restarts.
 
