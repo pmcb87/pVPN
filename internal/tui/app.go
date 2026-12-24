@@ -517,7 +517,18 @@ func (a App) View() string {
 			statusState: a.status.State(),
 			daemonMode:  a.daemonMode,
 		})
-		return lipgloss.JoinVertical(lipgloss.Left, nav, content, foot)
+		// Pin the body to exactly the content budget so the whole frame is
+		// always a.height rows. Otherwise a tab whose content is taller than
+		// the budget (Settings' fixed box, or the Servers sidebar, on a short
+		// terminal) overflows the screen; the terminal then scrolls and the
+		// fixed tab bar appears to jump/compress between tabs. Clipping the
+		// overflow instead keeps the header and footer stable.
+		bodyH := a.contentHeight()
+		if bodyH < 1 {
+			bodyH = 1
+		}
+		body := lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(content)
+		return lipgloss.JoinVertical(lipgloss.Left, nav, body, foot)
 	}
 
 	return content
