@@ -65,11 +65,13 @@ jobs:
     runs-on: macos-latest
     # Hosted macOS arm64 runners are often short on capacity: GitHub has
     # cancelled this job after ~15 minutes with "The job was not acquired
-    # by Runner of type hosted" on most runs since Dec 15. The darwin
-    # cross-check above covers build and vet, so a runner shortage here
-    # shouldn't mark the whole run as failed. The tests still run on a real
-    # Mac whenever a runner is free.
-    continue-on-error: true
+    # by Runner of type hosted" on many runs since Dec 15, which shows the
+    # run red even though the code is fine. The darwin cross-check in the
+    # Linux job above covers build and vet on every run; this job runs the
+    # real macOS test suite whenever a runner is free. Note: a capacity
+    # cancellation here is a known runner-shortage signal, not a code
+    # failure. We do NOT set continue-on-error, so a genuine macOS test
+    # failure (when a runner is available) still fails the run.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
