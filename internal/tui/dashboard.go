@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/YourDoritos/pvpn/internal/i18n"
@@ -102,10 +103,21 @@ func (m StatusModel) dashThroughput(totalW, graphH int) string {
 		innerW = 1
 	}
 
+	rx, tx, _ := m.hist.series()
+
 	rates := StyleDownload.Render("↓ "+formatBytes(m.rxRate)+"/s") +
 		"  " + StyleUpload.Render("↑ "+formatBytes(m.txRate)+"/s")
 
-	rx, tx, _ := m.hist.series()
+	// Right-aligned span label: how much wall-clock time the graph currently
+	// covers. It grows as the ring fills and caps at maxGraphWindow (see
+	// throughputInnerWidth). Hidden when there is nothing to span or no room.
+	if n := len(rx); n > 1 {
+		span := "last " + formatDuration(time.Duration(n-1)*histSampleInterval)
+		if gap := innerW - lipgloss.Width(rates) - lipgloss.Width(span); gap >= 1 {
+			rates += strings.Repeat(" ", gap) + StyleDim.Render(span)
+		}
+	}
+
 	var graph string
 	if len(rx) > 0 {
 		graph = renderThroughput(rx, tx, innerW, graphH)
@@ -202,8 +214,9 @@ func (m StatusModel) dashLiveContent(innerW int) string {
 	if m.fromDaemon && m.latencyMS > 0 {
 		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
 		if _, _, lat := m.hist.series(); len(lat) > 0 {
+			// renderSparkline colours each column itself (latency heat gradient).
 			if spark := renderSparkline(lat, innerW); spark != "" {
-				rows = append(rows, StyleSparkline.Render(spark))
+				rows = append(rows, spark)
 			}
 		}
 	}

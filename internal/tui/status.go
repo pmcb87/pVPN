@@ -69,6 +69,12 @@ const defaultHistCap = 120
 // tick always passes but sub-interval duplicate/overlapping ticks are dropped.
 const histSampleInterval = 1500 * time.Millisecond
 
+// maxGraphWindow caps how much history the throughput graph shows. Without it,
+// the window (and the "last …" label) would scale with terminal width without
+// bound; this keeps the x-axis to at most ~5 minutes even on very wide
+// terminals. throughputInnerWidth converts it to a sample count.
+const maxGraphWindow = 5 * time.Minute
+
 // dueForSample reports whether enough real time has elapsed since the last
 // graph sample. A zero `last` (first sample / after disconnect) is always due.
 func dueForSample(last, now time.Time) bool { return now.Sub(last) >= histSampleInterval }
@@ -85,6 +91,9 @@ func throughputInnerWidth(w int) int {
 	n := w - 4 // borders/padding budget; the later dashboard task may refine this
 	if n < 10 {
 		n = 10
+	}
+	if maxSamples := int(maxGraphWindow / histSampleInterval); n > maxSamples {
+		n = maxSamples // cap the window so the x-axis never exceeds maxGraphWindow
 	}
 	return n
 }
