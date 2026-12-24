@@ -1,9 +1,10 @@
 // Package tui chart.go is the ONLY file in this codebase that renders the
 // throughput and latency visuals. The throughput graph is a custom mirrored
-// braille "area" renderer (btop-style); the latency sparkline uses the ntcharts
-// sparkline. The rest of the TUI draws these exclusively through
-// renderThroughput and renderSparkline, so swapping or upgrading either backend
-// touches only this file.
+// braille "area" renderer (btop-style); the latency sparkline is a braille
+// sparkline tinted per column with a green→orange→red heat gradient (low latency
+// is good/green, high is bad/red). The rest of the TUI draws these exclusively
+// through renderThroughput and renderSparkline, so swapping or upgrading either
+// backend touches only this file.
 package tui
 
 import (
@@ -12,8 +13,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-
-	"github.com/NimbleMarkets/ntcharts/sparkline"
 )
 
 // Throughput gradient endpoints match the ↓/↑ header labels: download is teal
@@ -249,16 +248,93 @@ func clampByte(v float64) int {
 	return clampInt(int(math.Round(v)), 0, 255)
 }
 
-// renderSparkline renders a single-series block-based (e.g. ▁▂▃) sparkline of
-// width w and height 1. It returns the empty string when w<=0 or len(vals)==0,
-// and is safe on single-sample input.
+// renderSparkline renders the latency series as a one-row braille sparkline,
+// coloured per column with a green→orange→red heat gradient by absolute latency
+// (low is good/green, high is bad/red) — the btop look. Column height is
+// normalised to the window's peak so variation over time stays visible, newest
+// on the right. The returned string already carries per-cell colour. Returns ""
+// when w<=0 or len(vals)==0, and is safe on a single sample.
 func renderSparkline(vals []float64, w int) string {
 	if w <= 0 || len(vals) == 0 {
 		return ""
 	}
+	n := len(vals)
+	peak := seriesMax(vals)
+	// Height scale: at least 100 ms so a steady low-latency line sits low rather
+	// than filling the row, while larger spikes stretch up to the window peak.
+	scale := peak
+	if scale < 100 {
+		scale = 100
+	}
+	subCols := w * 2
 
-	sl := sparkline.New(w, 1)
-	sl.PushAll(vals)
-	sl.Draw()
-	return sl.View()
+	// A single braille row has 4 vertical dots: top→bottom bits are
+	// {0x01,0x02,0x04,0x40} (left column) and {0x08,0x10,0x20,0x80} (right).
+	leftBits := [4]byte{0x01, 0x02, 0x04, 0x40}
+	rightBits := [4]byte{0x08, 0x10, 0x20, 0x80}
+
+	fills := make([]int, subCols)    // dots lit from the bottom, 0..4
+	heat := make([]float64, subCols) // latency (ms) at each sub-column
+	for sx := 0; sx < subCols; sx++ {
+		if idx := sampleIndex(sx, subCols, n); idx >= 0 && idx < n {
+			heat[sx] = vals[idx]
+			if vals[idx] > 0 { // floor of 1 keeps the baseline a continuous line
+				fills[sx] = clampInt(int(math.Round(vals[idx]/scale*4)), 1, 4)
+			}
+		}
+	}
+
+	var b strings.Builder
+	for c := 0; c < w; c++ {
+		lx, rx := c*2, c*2+1
+		var bits byte
+		for d := 0; d < fills[lx]; d++ {
+			bits |= leftBits[3-d] // fill upward from the bottom dot
+		}
+		for d := 0; d < fills[rx]; d++ {
+			bits |= rightBits[3-d]
+		}
+		ms := heat[lx] // colour the cell by its hotter (higher-latency) sub-column
+		if heat[rx] > ms {
+			ms = heat[rx]
+		}
+		cell := string(rune(0x2800 + int(bits)))
+		b.WriteString(lipgloss.NewStyle().Foreground(latencyHeat(ms)).Render(cell))
+	}
+	return b.String()
+}
+
+// latencyHeat maps a latency in ms to a green→orange→red colour using the
+// theme's success/warning/error stops: good (low) latency is green, bad (high)
+// is red, interpolated through orange.
+func latencyHeat(ms float64) lipgloss.Color {
+	stops := []struct {
+		at  float64
+		hex string
+	}{
+		{0, string(ColorSuccess)},   // green
+		{120, string(ColorWarning)}, // orange
+		{300, string(ColorError)},   // red
+	}
+	if ms <= stops[0].at {
+		return ColorSuccess
+	}
+	for i := 1; i < len(stops); i++ {
+		if ms <= stops[i].at {
+			t := (ms - stops[i-1].at) / (stops[i].at - stops[i-1].at)
+			return lerpColor(stops[i-1].hex, stops[i].hex, t)
+		}
+	}
+	return ColorError
+}
+
+// lerpColor linearly interpolates between two #RRGGBB colours (t in [0,1]).
+func lerpColor(aHex, bHex string, t float64) lipgloss.Color {
+	t = clampFloat(t, 0, 1)
+	ar, ag, ab := hexToRGB(aHex)
+	br, bg, bb := hexToRGB(bHex)
+	return lipgloss.Color(fmt.Sprintf("#%02X%02X%02X",
+		clampByte(float64(ar)+(float64(br)-float64(ar))*t),
+		clampByte(float64(ag)+(float64(bg)-float64(ag))*t),
+		clampByte(float64(ab)+(float64(bb)-float64(ab))*t)))
 }

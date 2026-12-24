@@ -214,8 +214,9 @@ func (m StatusModel) dashLiveContent(innerW int) string {
 	if m.fromDaemon && m.latencyMS > 0 {
 		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
 		if _, _, lat := m.hist.series(); len(lat) > 0 {
+			// renderSparkline colours each column itself (latency heat gradient).
 			if spark := renderSparkline(lat, innerW); spark != "" {
-				rows = append(rows, StyleSparkline.Render(spark))
+				rows = append(rows, spark)
 			}
 		}
 	}
