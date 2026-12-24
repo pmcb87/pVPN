@@ -540,12 +540,10 @@ func (m SettingsModel) ViewWithConfig(cfg *config.Config) string {
 		help,
 	)
 
-	// 70, not 60: at 60 the box leaves 54 columns inside its padding, and
-	// both the account row (label, address, plan: 55) and the key hint line
-	// (62) wrapped out of it — the plan name and "s: save" fell onto lines of
-	// their own. 70 fits the widest of them with a little room left.
-	box := StyleBox.Width(70).Render(content)
-	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, box)
+	// No surrounding box: the settings list reads cleanly on its own, so the
+	// content is centered directly rather than framed. The list lines are all
+	// well under a terminal width, so nothing wraps without a fixed box width.
+	return lipgloss.Place(m.width, m.height-1, lipgloss.Center, lipgloss.Center, content)
 }
 
 func (m SettingsModel) renderAccountRow(labelW int) string {

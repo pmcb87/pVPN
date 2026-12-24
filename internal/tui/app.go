@@ -517,7 +517,18 @@ func (a App) View() string {
 			statusState: a.status.State(),
 			daemonMode:  a.daemonMode,
 		})
-		return lipgloss.JoinVertical(lipgloss.Left, nav, content, foot)
+		// Pin the body to exactly the content budget so the whole frame is
+		// always a.height rows. Otherwise a tab whose content is taller than
+		// the budget (Settings' fixed box, or the Servers sidebar, on a short
+		// terminal) overflows the screen; the terminal then scrolls and the
+		// fixed tab bar appears to jump/compress between tabs. Clipping the
+		// overflow instead keeps the header and footer stable.
+		bodyH := a.contentHeight()
+		if bodyH < 1 {
+			bodyH = 1
+		}
+		body := lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(content)
+		return lipgloss.JoinVertical(lipgloss.Left, nav, body, foot)
 	}
 
 	return content
@@ -729,8 +740,19 @@ func (a App) loadServersDaemon() tea.Cmd {
 func (a App) connectDaemon(server *api.LogicalServer) tea.Cmd {
 	dc := a.daemonClient
 	name := server.Name
+	// Pass the mode and protocol the user has selected in Settings so a
+	// daemon-mode connect honors them. Without this the daemon falls back to
+	// whatever mode/protocol it was started with (tunnel by default), so the
+	// Settings "Connection mode" toggle and Protocol picker had no effect and
+	// proxy mode could not be started from the TUI at all. An empty value
+	// still defers to the daemon's config (see resolveMode in the daemon).
+	var protocol, mode string
+	if a.cfg != nil {
+		protocol = a.cfg.Connection.Protocol
+		mode = a.cfg.Connection.Mode
+	}
 	return func() tea.Msg {
-		if err := dc.Connect(name, "", "", ""); err != nil {
+		if err := dc.Connect(name, protocol, mode, ""); err != nil {
 			return connectErrorMsg{Err: err}
 		}
 		return nil // state changes come via events
