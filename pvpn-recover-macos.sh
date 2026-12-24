@@ -46,7 +46,7 @@ fi
 # see which teardown steps the daemon skipped (pf anchor still loaded? marker
 # still present? reject routes? scutil DNS keys?). Appended to a debug log and
 # echoed to the terminal. ---
-DEBUG_LOG="/Users/patrickmcbreen/Projects/protonvpn-cli/pvpn-recover-debug.log"
+DEBUG_LOG="${TMPDIR:-/tmp}/pvpn-recover-debug.log"
 {
   echo "===================================================================="
   echo "pvpn-recover DEBUG  $(date '+%Y-%m-%d %H:%M:%S')"
@@ -69,8 +69,11 @@ DEBUG_LOG="/Users/patrickmcbreen/Projects/protonvpn-cli/pvpn-recover-debug.log"
   route -n get default 2>&1 | grep -E 'gateway:|interface:' || echo "   (no default route)"
   ping -c1 -t2 1.1.1.1 >/dev/null 2>&1 && echo "   ping 1.1.1.1 OK (network NOT blocked)" || echo "   ping 1.1.1.1 FAILS (network blocked)"
   echo "===================================================================="
+# Keep the debug log owner-only (root): it holds DNS keys, routes, pf anchor
+# rules and reachability — the same class of data the daemon log is kept at
+# 0600 for — and it may land in a shared /tmp when sudo clears TMPDIR.
 } 2>&1 | tee -a "$DEBUG_LOG"
-chmod 0644 "$DEBUG_LOG" 2>/dev/null || true
+chmod 0600 "$DEBUG_LOG" 2>/dev/null || true
 echo
 
 echo "pvpn-recover (macOS): restoring networking…"

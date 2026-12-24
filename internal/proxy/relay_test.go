@@ -414,3 +414,75 @@ func TestRelay_ConcurrentRetargetStop_NoHang(t *testing.T) {
 		}
 	}
 }
+
+// writeFailUDPListener is a NetListener whose UDP PacketConn fails every WriteTo
+// (a transient tunnel-side send error) while ReadFrom still works, so the relay
+// receives inbound datagrams but cannot send replies back through the tunnel.
+type writeFailUDPListener struct{ udpAddr string }
+
+func (w *writeFailUDPListener) ListenTCP(_ uint16) (net.Listener, error) {
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
+func (w *writeFailUDPListener) ListenUDP(_ uint16) (net.PacketConn, error) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	w.udpAddr = pc.LocalAddr().String()
+	return writeFailPacketConn{PacketConn: pc}, nil
+}
+
+type writeFailPacketConn struct{ net.PacketConn }
+
+func (writeFailPacketConn) WriteTo([]byte, net.Addr) (int, error) {
+	return 0, errors.New("simulated tunnel write failure")
+}
+
+// TestRelay_UDP_TunnelWriteError_DropsFlow proves a flow whose tunnel-side
+// WriteTo fails is dropped immediately (host socket closed, NAT entry removed)
+// instead of lingering until idle eviction.
+func TestRelay_UDP_TunnelWriteError_DropsFlow(t *testing.T) {
+	defer withTimeout(t, 5*time.Second)()
+
+	echoAddr := startUDPEchoApp(t)
+	nl := &writeFailUDPListener{}
+	hd := HostDialerFunc(func(network, _ string) (net.Conn, error) { return net.Dial(network, echoAddr) })
+	rel := NewRelay(nl, hd, nil)
+	t.Cleanup(rel.Stop)
+
+	// Disable idle eviction so a drop can only come from the write-error path.
+	rel.udpIdle = time.Hour
+	if err := rel.Retarget(51820); err != nil {
+		t.Fatalf("Retarget: %v", err)
+	}
+
+	tunAddr, err := net.ResolveUDPAddr("udp", nl.udpAddr)
+	if err != nil {
+		t.Fatalf("resolve tunnel udp addr %q: %v", nl.udpAddr, err)
+	}
+	p, err := net.DialUDP("udp", nil, tunAddr)
+	if err != nil {
+		t.Fatalf("peer dial: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+
+	// One inbound datagram creates a flow and is echoed by the local app; the
+	// reply's tunnel-side WriteTo then fails, which must drop the flow.
+	if _, err := p.Write([]byte("hi")); err != nil {
+		t.Fatalf("peer write: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for rel.natSize() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("flow not dropped after tunnel write error: natSize=%d", rel.natSize())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A flow was in fact created and relayed (so we exercised the drop, not a
+	// no-op): status is latched at Relaying by the first inbound datagram.
+	if s := rel.LocalStatus(); s != StatusRelaying {
+		t.Fatalf("LocalStatus = %q, want %q (a flow must have been created)", s, StatusRelaying)
+	}
+}

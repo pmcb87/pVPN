@@ -92,14 +92,13 @@ func run() error {
 	// development so the output can be tailed without a pipe). Logs still go
 	// to stderr as well.
 	if lf := logFilePath(); lf != "" {
-		f, err := os.OpenFile(lf, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(lf, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return fmt.Errorf("open --log-file %s: %w", lf, err)
 		}
-		// Make it readable even if the file pre-existed with a tighter mode
-		// (OpenFile's perm only applies on create). The log carries operational
-		// detail (servers, IPs, events) but no secrets — this is a dev flag.
-		_ = f.Chmod(0o644)
+		// Keep the log owner-only: pvpnd runs as root and this file carries
+		// operational detail (server names, entry/exit IPs, connect events), so
+		// it must not be world-readable. Do not widen a pre-existing file.
 		log.SetOutput(io.MultiWriter(os.Stderr, f))
 		log.Printf("logging to %s", lf)
 	}

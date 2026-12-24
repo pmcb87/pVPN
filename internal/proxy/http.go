@@ -68,7 +68,7 @@ func ServeHTTPConn(ctx context.Context, c net.Conn, dp DialerProvider) error {
 		if req.Method == http.MethodConnect {
 			return handleHTTPConnect(ctx, c, br, req, dp)
 		}
-		keep, err := forwardHTTP(ctx, c, req, dp)
+		keep, err := forwardHTTP(ctx, c, br, req, dp)
 		if err != nil || !keep {
 			return err
 		}
@@ -108,8 +108,10 @@ func handleHTTPConnect(ctx context.Context, c net.Conn, br *bufio.Reader, req *h
 
 // forwardHTTP forwards one absolute-URI request to its origin and writes the
 // response back to the client. It reports whether the client connection can
-// serve another request.
-func forwardHTTP(ctx context.Context, c net.Conn, req *http.Request, dp DialerProvider) (bool, error) {
+// serve another request. br is c's buffered reader; it is used only to splice
+// an upgraded connection (101) without losing bytes the client pipelined behind
+// the request head.
+func forwardHTTP(ctx context.Context, c net.Conn, br *bufio.Reader, req *http.Request, dp DialerProvider) (bool, error) {
 	host := req.URL.Host
 	if host == "" {
 		host = req.Host
@@ -142,7 +144,17 @@ func forwardHTTP(ctx context.Context, c net.Conn, req *http.Request, dp DialerPr
 		}
 		req.Header.Del("Expect")
 	}
+	// An HTTP Upgrade (e.g. WebSocket) must survive this hop. stripHopByHop
+	// drops Connection and the headers it names (including Upgrade), so for an
+	// upgrade request capture and re-add them — otherwise the origin never
+	// switches protocols and the 101 branch below is unreachable.
+	upgrade := isUpgradeRequest(req)
+	upgradeHdr := req.Header.Get("Upgrade")
 	stripHopByHop(req.Header)
+	if upgrade {
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", upgradeHdr)
+	}
 	if _, ok := req.Header["User-Agent"]; !ok {
 		// An empty value stops Request.Write from injecting Go's default UA.
 		req.Header["User-Agent"] = []string{""}
@@ -169,7 +181,29 @@ func forwardHTTP(ctx context.Context, c net.Conn, req *http.Request, dp DialerPr
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		clientClose = true
+		// Protocol upgrade accepted: forward the 101 head verbatim (the Upgrade
+		// and Connection headers must survive, so no stripHopByHop and no added
+		// Close), then splice client and origin so the upgraded byte stream
+		// flows both ways — as handleHTTPConnect does for CONNECT.
+		if _, err := io.WriteString(c, "HTTP/1.1 "+resp.Status+"\r\n"); err != nil {
+			return false, fmt.Errorf("http proxy: write 101 status: %w", err)
+		}
+		if err := resp.Header.Write(c); err != nil {
+			return false, fmt.Errorf("http proxy: write 101 headers: %w", err)
+		}
+		if _, err := io.WriteString(c, "\r\n"); err != nil {
+			return false, fmt.Errorf("http proxy: write 101 head: %w", err)
+		}
+		client := net.Conn(c)
+		if br.Buffered() > 0 {
+			client = &bufferedConn{Conn: c, r: br}
+		}
+		originSide := net.Conn(origin)
+		if obr.Buffered() > 0 {
+			originSide = &bufferedConn{Conn: origin, r: obr}
+		}
+		relay(client, originSide)
+		return false, nil
 	}
 	stripHopByHop(resp.Header)
 	if clientClose {
@@ -201,6 +235,23 @@ func failWith(c net.Conn, req *http.Request, resp string) {
 		_, _ = io.CopyN(io.Discard, req.Body, errDrainLimit)
 	}
 	_, _ = io.WriteString(c, resp)
+}
+
+// isUpgradeRequest reports whether req asks to switch protocols (e.g. a
+// WebSocket handshake): a non-empty Upgrade header plus a Connection header
+// listing the "upgrade" token.
+func isUpgradeRequest(req *http.Request) bool {
+	if req.Header.Get("Upgrade") == "" {
+		return false
+	}
+	for _, v := range req.Header.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(textproto.TrimString(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stripHopByHop removes hop-by-hop headers, including any header named by the

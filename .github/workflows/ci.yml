@@ -49,8 +49,30 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
+      # Cross-check the macOS code paths on this Linux runner, so every PR
+      # gets a darwin build/vet/test-compile signal even when no hosted
+      # macOS runner is free (see build-macos below).
+      - name: macOS cross-build, vet and test compile
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          go build ./...
+          go vet ./...
+          go test -count=1 -run '^$' -exec /bin/true ./...
+
   build-macos:
     runs-on: macos-latest
+    # Hosted macOS arm64 runners are often short on capacity: GitHub has
+    # cancelled this job after ~15 minutes with "The job was not acquired
+    # by Runner of type hosted" on many runs since Dec 15, which shows the
+    # run red even though the code is fine. The darwin cross-check in the
+    # Linux job above covers build and vet on every run; this job runs the
+    # real macOS test suite whenever a runner is free. Note: a capacity
+    # cancellation here is a known runner-shortage signal, not a code
+    # failure. We do NOT set continue-on-error, so a genuine macOS test
+    # failure (when a runner is available) still fails the run.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 

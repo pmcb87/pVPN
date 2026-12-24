@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/YourDoritos/pvpn/internal/api"
@@ -593,6 +594,12 @@ func (a App) loadServers() tea.Cmd {
 
 func connectToServer(client *api.Client, cfg *config.Config, server *api.LogicalServer) tea.Cmd {
 	return func() tea.Msg {
+		// Standalone (no daemon) is tunnel-only: the proxy listeners are run by
+		// pvpnd. Refuse a proxy-mode config clearly instead of silently
+		// connecting in tunnel mode against the user's configuration.
+		if cfg.Connection.Mode == "proxy" {
+			return connectErrorMsg{Err: errors.New(i18n.T("status.proxy_needs_daemon"))}
+		}
 		ctx := context.Background()
 
 		dnsBackend, err := network.DetectBackend()
