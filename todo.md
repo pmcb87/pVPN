@@ -2,14 +2,16 @@
 
 Living tracker for the macOS + proxy-mode + profiles work on `pmcb87/pVPN`.
 Design spec: `docs/superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md`.
-Last updated: 2026-12-14 (M3 implementation complete).
+Last updated: 2026-12-24 (M0–M4 + Richer TUI Tier 1 all merged to `main`; whole-branch code-review fixes + CI hardening merged via PR #11).
 
 ## Status at a glance
 - **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
-- **M1 — proxy mode: ✅ implementation complete** (branch `feat/m1-proxy-mode`, not yet merged). All 16 plan tasks done + 4 macOS-completeness fixes (admin group, proxy default on macOS, `/etc/pvpn` purge, darwin release assets). Green on Linux + darwin (`-race`), lint clean, hermetic proxy E2E passing. Pending: final review → PR → merge. Real-device checks (G1/G2 + install dry-run) deferred to Patrick.
+- **M1 — proxy mode: ✅ COMPLETE & MERGED** (PR #2 → `main`, merge commit f2532ec). All 16 plan tasks done + 4 macOS-completeness fixes (admin group, proxy default on macOS, `/etc/pvpn` purge, darwin release assets). Green on Linux + darwin (`-race`), lint clean, hermetic proxy E2E passing. Real-device checks (G1 + install dry-run) still deferred to Patrick.
 - **M2 — native macOS full tunnel: ✅ COMPLETE, VERIFIED ON HARDWARE & MERGED** (PR #5 → `main`; originally PR #3, recreated after the stacked base branch was deleted during the M1 merge). All implementation tasks done incl. Task 14 (macOS default flipped proxy→tunnel) and Task 15 docs. utun tunnel, PF_ROUTE routes + IPv6 reject, scutil DNS, pf kill switch, net-change/wake monitors, conflict guard, ForceCleanup, boot re-apply. Green on darwin (`-race`, both arches) + Linux container (`-race`); golangci-lint v2.12.2 clean on **both** Linux and darwin GOOS. **On-device verification 2026-12-14 (Apple silicon, live Proton VPN Plus):** connects, exit IP is Proton (verified LA server), in-tunnel DNS, pf kill switch holds, clean disconnect restores the net, stable 3.5-min hold with zero reconnect churn. Fixing three real-device bugs the local/CI suites missed got it there (each zero-Linux-change): (1) kill switch had no `pass out on utun` → `SetTunnelInterface` + always-clear-on-shutdown (b5f2fce); (2) IPv6 reject routes need a gateway or macOS returns EINVAL (b497f4d); (3) **the loop bug** — `RefreshLAN` followed the tunnel's own default and pinned the server route through the tunnel; `parseDefaultGateway` now skips `utunN` (94d6621). Plus `pvpnd --log-file` + daemon now mirrors OnLog to the log. **macOS now defaults to full tunnel.**
-- **M3 — profiles + live stats: ✅ implementation complete** (branch `feat/m3-profiles-and-stats`, PR #6 → `main`). All plan tasks 0–10 done. Green on darwin (both arches) + Linux container, `-race`, golangci-lint v2.12.2 clean on both GOOS, gofmt clean, `go mod tidy` no-op. Pending: the real-device live-daemon checks below.
-- **M4 — port forwarding in proxy mode: ✅ implementation complete** (branch `feat/m4-port-forwarding`, not yet merged). Both halves done — NAT-PMP driven through the netstack (injectable transport; tunnel mode unchanged) + inbound TCP/UDP relay to `127.0.0.1:P`. Green on Linux + darwin (`-race`), lint clean, hermetic E2E passing (drives NAT-PMP over the tunnel via a fake responder + inbound TCP/UDP relay to a loopback app). Pending: final review → PR → merge. Live real-device checks (G1(b) + a real external-prober / BitTorrent run) remain optional, deferred to Patrick.
+- **M3 — profiles + live stats: ✅ COMPLETE & MERGED** (PR #6 → `main`, merge commit 91612dd). All plan tasks 0–10 done. Green on darwin (both arches) + Linux container, `-race`, golangci-lint v2.12.2 clean on both GOOS, gofmt clean, `go mod tidy` no-op. Pending: the real-device live-daemon checks below.
+- **M4 — port forwarding in proxy mode: ✅ COMPLETE & MERGED** (PR #9 → `main`, merge commit c18b5b9). Both halves done — NAT-PMP driven through the netstack (injectable transport; tunnel mode unchanged) + inbound TCP/UDP relay to `127.0.0.1:P`. Green on Linux + darwin (`-race`), lint clean, hermetic E2E passing (drives NAT-PMP over the tunnel via a fake responder + inbound TCP/UDP relay to a loopback app). Merged on local-macOS proof (the `build-macos` CI job was capacity-cancelled, not failed — see the CI + merge-gate note under Conventions). Live real-device checks (G1(b) + a real external-prober / BitTorrent run) remain optional, deferred to Patrick.
+- **Richer TUI Tier 1 — ✅ COMPLETE & MERGED** (PR #10 → `main`, merge commit aa6baac). btop-inspired connected Status dashboard (dual-series throughput graph, daemon-only latency sparkline, state-aware footer hotkey bar). TUI-only — no IPC/protocol/daemon change. Full manual walkthrough + screenshot refresh still owed to Patrick (see the Richer TUI section below).
+- **Whole-branch code-review + CI hardening — ✅ MERGED** (PR #11 → `main`, merge commit 0eb6bc7, 2026-12-24). Six `/code-review` findings fixed (1 important + 5 nits) + 3 regression tests, verified by a second review pass; the Linux CI job gained a `GOOS=darwin` cross-build/vet/test-compile step. See the dedicated section below.
 
 ## M1 — proxy mode (SOCKS5/HTTP over in-process WireGuard on netstack)
 Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `socks5h://` / HTTP.
@@ -94,8 +96,8 @@ Not part of the original M0–M4 roadmap; came out of a UX discussion. The TUI i
 Bubble Tea + Lip Gloss + `bubbles` (only `textinput` used today), and the daemon already
 streams rx/tx rate, latency and exit IP (M3 live stats) + a 2s status tick — so this is
 almost entirely a presentation change, not new plumbing.
-- **Tier 1 — ✅ IMPLEMENTED on branch `feat/richer-tui-tier1` (pending manual verification +
-  screenshot refresh):** a live up/down throughput graph on
+- **Tier 1 — ✅ MERGED to `main` (PR #10, merge commit aa6baac; manual verification +
+  screenshot refresh still owed):** a live up/down throughput graph on
   the Status view, a latency sparkline, and a persistent footer hotkey bar (the footer also
   delivers the earlier quit-hint / no-daemon UX polish, so that is folded in here rather than
   shipped separately). Enrich the Status tab in place; keep the centered card for
@@ -140,6 +142,20 @@ almost entirely a presentation change, not new plumbing.
   rerun `tools/screenshot/compose.sh` to rebuild the PNGs/grid. (Fixing this properly would mean
   adding exported screenshot hooks to `internal/tui` — out of scope for a docs-only task.)
 
+## Whole-branch code-review + CI hardening (PR #11 → `main`, 2026-12-24)
+A `/code-review` over the whole fork diff (run from a `dev` branch cut off `main`) surfaced 1 important + 5 nits; all fixed and verified by a second review pass, then merged as commit `0eb6bc7`.
+- [x] **`broadcastStats` goroutine bound to its connection** (important): the stats loop took no connection argument and only returned when `d.conn == nil`, so after a manual reconnect the superseded goroutine kept feeding `d.rates` against the *new* connection — corrupting live rates (the richer-TUI headline feature) and leaking a goroutine. Now takes `conn *vpn.Connection` and exits when `d.conn != conn`, mirroring `probeLatencyLoop`. *(internal/daemon/daemon.go)*
+- [x] **Daemon `--log-file` is owner-only** now (`0o600`, and no more unconditional `Chmod`-widen): the log holds server IPs / connect events and was being created/left world-readable `0644`. *(cmd/pvpnd/main.go)*
+- [x] **HTTP upgrade (WebSocket) path fixed end-to-end**: `stripHopByHop` was removing the request's `Connection`/`Upgrade` headers, so a legitimate `101` could never occur; now those headers are preserved for upgrade requests, the `101` response head is forwarded verbatim, and both directions are spliced honoring already-buffered bytes. Gated behind the upgrade/101 checks so the common path is untouched. *(internal/proxy/http.go)*
+- [x] **UDP relay flow cleanup on write error**: on a `g.udp.WriteTo` failure the NAT entry is now deleted and the per-flow host conn closed before returning (was a flow + goroutine leak). *(internal/proxy/relay.go)*
+- [x] **Standalone proxy mode refused up front** with a clear, translated message (`status.proxy_needs_daemon`, en/de/fr) instead of silently misbehaving — standalone is the daemon-less path and can't run the proxy listeners; tunnel mode is unaffected. *(internal/tui/app.go)*
+- [x] **Recover-script hygiene**: debug log relocated to `${TMPDIR:-/tmp}/pvpn-recover-debug.log` (no hardcoded username committed to the repo) and tightened to `chmod 0600` (consistent with the daemon-log fix, since `/tmp` can be shared). *(pvpn-recover-macos.sh)*
+- New regression tests: `TestHTTPUpgradeRelaysBidirectionally` (proxy), `TestRelay_UDP_TunnelWriteError_DropsFlow` (proxy), `TestStandaloneProxyRefused` (tui).
+
+**CI change (bundled into PR #11):**
+- [x] The Linux `build` job now **also cross-compiles the macOS code** — `GOOS=darwin go build + vet + test-compile` — so every run gets a darwin build/vet signal even when no hosted macOS runner is free. *(Kept from a background Claude session's commit 94f4db2.)*
+- [x] **Removed** that same commit's `continue-on-error: true` on `build-macos`. It did not achieve its goal: the macOS runner shortage shows up as a job *cancellation* ("not acquired by Runner of type hosted"), which `continue-on-error` does **not** suppress (the run went red anyway), and it would have *masked a genuine macOS test failure* when a runner was available. *(commit df6340e — see the merge-gate note under Conventions.)*
+
 ## Ideas / later (spec §16 — out of current scope)
 - Per-app isolation on Linux (network namespaces, `pvpnctl exec`).
 - ProxyBridge integration on macOS (profiles that write ProxyBridge rules → per-app routing for GUI apps).
@@ -148,6 +164,6 @@ almost entirely a presentation change, not new plumbing.
 - Live feature changes (NetShield etc.) on an active connection without reconnect.
 
 ## Conventions
-- One feature branch + PR per milestone, into `pmcb87/pVPN` `main`. Merge when CI is green on both runners and reviews pass.
+- One feature branch + PR per milestone, into `pmcb87/pVPN` `main`. Merge when reviews pass and CI is green — with one standing exception. The `build-macos` job is chronically **capacity-cancelled** by GitHub (the hosted macOS runner is never acquired: 0 steps, ~15m), which is NOT a code failure. When Linux `build` is green (it now also cross-compiles the darwin code) **and** the darwin suite passes locally on Patrick's Mac, a `build-macos` *cancellation* is treated as mergeable (precedent: PR #9, PR #11). A genuine `build-macos` *failure* (steps actually ran and failed) still blocks.
 - Every change keeps Linux behaviour identical unless explicitly intended; darwin stubs carry `// M1:`/`// M2:` successor notes.
 - Do NOT contact upstream `YourDoritos/pVPN` (per Patrick's decision 2026-12-14).
