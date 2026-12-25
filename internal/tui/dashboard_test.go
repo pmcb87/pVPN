@@ -43,6 +43,9 @@ func TestViewConnectedRenders(t *testing.T) {
 	if !strings.Contains(out, i18n.T("status.latency")) {
 		t.Error("daemon dashboard should show a latency row")
 	}
+	if !strings.Contains(out, i18n.T("status.vpn_ip")) {
+		t.Error("daemon dashboard should show the VPN IP row")
+	}
 
 	// Standalone, tunnel: no latency row/sparkline (lat series is zeros).
 	standalone := NewStatusModel()
@@ -58,6 +61,10 @@ func TestViewConnectedRenders(t *testing.T) {
 	out = standalone.viewConnected()
 	if strings.Contains(out, i18n.T("status.latency")) {
 		t.Error("standalone dashboard must not show a latency row")
+	}
+	// Live-probed IPs are daemon-only (no probe source in standalone).
+	if strings.Contains(out, i18n.T("status.vpn_ip")) || strings.Contains(out, i18n.T("status.your_ip")) {
+		t.Error("standalone dashboard must not show the live-IP rows")
 	}
 
 	// Proxy mode (daemon): proxy addresses present, kill-switch n/a.

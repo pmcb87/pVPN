@@ -577,10 +577,15 @@ func (m StatusModel) statsRows() []string {
 	if m.latencyMS > 0 {
 		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
 	}
-	rows = append(rows,
-		kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
-		kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
-	)
+	if m.fromDaemon {
+		// Live-probed IPs exist only in daemon mode (the daemon runs the probes);
+		// standalone has no probe source, so omit the rows rather than show
+		// permanent placeholders.
+		rows = append(rows,
+			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
+			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
+		)
+	}
 	if m.mode == "proxy" {
 		rows = append(rows, kvRow(i18n.T("status.proxy_active"), fmt.Sprintf("%d", m.proxyActive)))
 	}

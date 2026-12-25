@@ -184,10 +184,13 @@ func (m StatusModel) dashConnectionContent() string {
 func (m StatusModel) dashLiveContent(innerW int) string {
 	rows := []string{StylePanelTitle.Render(i18n.T("status.panel_live"))}
 
-	rows = append(rows,
-		kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
-		kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
-	)
+	if m.fromDaemon {
+		// Live-probed IPs exist only in daemon mode; omit in standalone (no probe).
+		rows = append(rows,
+			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
+			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
+		)
+	}
 	if m.stats != nil {
 		rows = append(rows,
 			kvRow(i18n.T("status.download"), formatBytes(m.stats.RxBytes)),
