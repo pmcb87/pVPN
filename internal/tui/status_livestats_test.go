@@ -13,7 +13,7 @@ import (
 	"github.com/YourDoritos/pvpn/internal/ipc"
 )
 
-func TestStatusShowsRatesLatencyExit(t *testing.T) {
+func TestStatusShowsRatesLatency(t *testing.T) {
 	i18n.SetLanguage("en")
 	t.Cleanup(func() { i18n.SetLanguage(i18n.Fallback) })
 
@@ -26,7 +26,6 @@ func TestStatusShowsRatesLatencyExit(t *testing.T) {
 		RxRate:    2048,
 		TxRate:    1024,
 		LatencyMS: 37,
-		ExitIP:    "203.0.113.9",
 	})
 
 	out := strings.Join(m.statsRows(), "\n")
@@ -38,9 +37,6 @@ func TestStatusShowsRatesLatencyExit(t *testing.T) {
 	}
 	if !strings.Contains(out, "37 ms") {
 		t.Errorf("latency row missing:\n%s", out)
-	}
-	if !strings.Contains(out, "203.0.113.9") {
-		t.Errorf("exit IP row missing:\n%s", out)
 	}
 	// Not proxy mode: no proxied-connections row.
 	if strings.Contains(out, i18n.T("status.proxy_active")) {
@@ -60,15 +56,12 @@ func TestStatusOmitsUnknownStats(t *testing.T) {
 		Country: "US",
 		RxRate:  2048,
 		TxRate:  1024,
-		// LatencyMS 0, ExitIP "" -> both rows omitted.
+		// LatencyMS 0 -> latency row omitted.
 	})
 
 	out := strings.Join(m.statsRows(), "\n")
 	if strings.Contains(out, "ms") {
 		t.Errorf("latency row shown while unknown:\n%s", out)
-	}
-	if strings.Contains(out, i18n.T("status.exit_ip")) {
-		t.Errorf("exit IP row shown while empty:\n%s", out)
 	}
 	// Rate is known, so it still renders.
 	if !strings.Contains(out, "/s") {
@@ -94,5 +87,48 @@ func TestStatusShowsProxyActive(t *testing.T) {
 	label := i18n.T("status.proxy_active")
 	if !strings.Contains(out, label) || !strings.Contains(out, "3") {
 		t.Errorf("proxy-active row missing in proxy mode (label %q):\n%s", label, out)
+	}
+}
+
+func TestStatusShowsLiveIPs(t *testing.T) {
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage(i18n.Fallback) })
+
+	m := NewStatusModel()
+	m.SetSize(80, 24)
+	m.SetConnectedFromDaemon(&ipc.StatusData{
+		State: "connected", Mode: "proxy",
+		VPNIP: "185.98.169.79", YourIP: "72.14.201.205",
+		// ExitIP is still carried in StatusData but must no longer render.
+		ExitIP: "203.0.113.9",
+	})
+	out := strings.Join(m.statsRows(), "\n")
+	if !strings.Contains(out, i18n.T("status.vpn_ip")) || !strings.Contains(out, "185.98.169.79") {
+		t.Errorf("VPN IP row missing: %q", out)
+	}
+	if !strings.Contains(out, i18n.T("status.your_ip")) || !strings.Contains(out, "72.14.201.205") {
+		t.Errorf("Your IP row missing: %q", out)
+	}
+	if strings.Contains(out, "203.0.113.9") {
+		t.Errorf("listed exit IP should no longer render: %q", out)
+	}
+}
+
+func TestStatusIPProbingAndPreConnect(t *testing.T) {
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage(i18n.Fallback) })
+
+	m := NewStatusModel()
+	m.SetSize(80, 24)
+	m.SetConnectedFromDaemon(&ipc.StatusData{State: "connected", Mode: "tunnel", IPProbing: true})
+	if out := strings.Join(m.statsRows(), "\n"); !strings.Contains(out, i18n.T("status.ip_checking")) {
+		t.Errorf("want checking…: %q", out)
+	}
+	m.SetConnectedFromDaemon(&ipc.StatusData{
+		State: "connected", Mode: "tunnel",
+		YourIP: "72.14.201.205", YourIPPreConnect: true,
+	})
+	if out := strings.Join(m.statsRows(), "\n"); !strings.Contains(out, i18n.T("status.ip_before_connect")) {
+		t.Errorf("want (before connect) marker: %q", out)
 	}
 }
