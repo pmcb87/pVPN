@@ -383,6 +383,10 @@ type dialOverrideKey struct{}
 // withDialOverride returns a context that makes the next doRequest dial through
 // dial (with the pinned-host rewrite still applied) instead of the default
 // transport. Scoped to the call, so it is concurrency-safe on a shared Client.
+// Note: the override applies to every round-trip of that logical call, so a 401
+// token refresh triggered mid-call also dials through it. That is intentional
+// and harmless — the refresh targets the same pinned Proton host and rotates the
+// token normally whether it travels direct or through the tunnel.
 func withDialOverride(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error)) context.Context {
 	return context.WithValue(ctx, dialOverrideKey{}, dial)
 }
@@ -540,18 +544,14 @@ func (c *Client) doSingleRequestOnce(ctx context.Context, method, path string, b
 
 	client := c.httpClient
 	if dial := dialOverrideFrom(ctx); dial != nil {
-		// One-shot client dialing through the override. DisableKeepAlives so
-		// no pooled connection on the tunnel lingers past the probe.
-		oneShot := &http.Client{
-			Timeout: DefaultTimeout,
-			Transport: &http.Transport{
-				DialContext:           c.pinnedDial(dial),
-				DisableKeepAlives:     true,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ExpectContinueTimeout: 1 * time.Second,
-				ForceAttemptHTTP2:     true,
-			},
-		}
+		// One-shot client dialing through the override. Clone the default
+		// transport so TLS/timeout config stays in sync; only swap the dialer
+		// and disable keep-alives so no pooled connection on the tunnel lingers
+		// past the probe.
+		tr := c.transport.Clone()
+		tr.DialContext = c.pinnedDial(dial)
+		tr.DisableKeepAlives = true
+		oneShot := &http.Client{Timeout: DefaultTimeout, Transport: tr}
 		defer oneShot.CloseIdleConnections()
 		client = oneShot
 	}
