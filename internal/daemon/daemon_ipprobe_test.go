@@ -125,6 +125,24 @@ func TestProbeIPsSelfHeal(t *testing.T) {
 	}
 }
 
+// storeIP must apply only for the live connection: a probe finishing after a
+// reconnect (conn superseded) must not clobber the new connection's state.
+func TestStoreIPGatesOnConnIdentity(t *testing.T) {
+	d := newProbeTestDaemon(t) // d.conn is the live connection
+	superseded := vpn.NewConnection(nil, nil)
+
+	called := false
+	d.storeIP(superseded, func() { called = true })
+	if called {
+		t.Error("storeIP wrote for a superseded connection")
+	}
+
+	d.storeIP(d.conn, func() { called = true })
+	if !called {
+		t.Error("storeIP did not write for the live connection")
+	}
+}
+
 func newProbeTestDaemon(t *testing.T) *Daemon {
 	t.Helper()
 	// probeIPsOnce takes the mode explicitly, so the conn only needs to be a
