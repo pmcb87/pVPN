@@ -61,7 +61,7 @@ DE#905         DE     47%  P2P,Stream
 - Secure Core multi-hop (route through CH/IS/SE before exit)
 - Server filters (Tor, Streaming, P2P, Secure Core toggles)
 - **Profiles** — saved connection presets (target, filters, mode, protocol, ...) for one-key connect from the TUI or `pvpnctl connect --profile NAME`, plus optional auto-connect on daemon start. Works on Linux and macOS, in either connection mode
-- **Live stats** — Rx/Tx rate, latency, exit IP and (proxy mode) active proxied connections on the Status tab and in `pvpnctl status --json`
+- **Live stats** — Rx/Tx rate, latency, your real IP and the VPN exit IP (both live-probed via Proton) and (proxy mode) active proxied connections on the Status tab and in `pvpnctl status --json`
 - Port forwarding with automatic renewal (NAT-PMP) — in **both** tunnel and proxy mode; in proxy mode pVPN relays the inbound port to your local app on `127.0.0.1` (see [Port forwarding](#port-forwarding))
 - Custom DNS (override Proton DNS via config)
 - SRP authentication with 2FA
@@ -493,10 +493,22 @@ and proxy mode, on Linux and macOS:
   the last few transfer samples
 - **Latency** (`latency_ms`) — round-trip time of a DNS probe to the tunnel's
   resolver
-- **Exit IP** (`exit_ip`) — the connected server's listed exit IP (read from
-  the server list; no external lookup is made)
+- **VPN IP** (`vpn_ip`) — the IP Proton observes for your tunneled/proxied
+  traffic, probed live via Proton's own `/vpn/v1/location` endpoint (no
+  third-party service) — what a browser on the VPN actually egresses as
+- **Your IP** (`your_ip`) — your real public IP. Probed live in proxy mode
+  (host traffic is direct); in tunnel mode the kill switch blocks the direct
+  path once connected, so it is a snapshot taken just before connecting and
+  flagged `your_ip_pre_connect`
 - **Proxied connections** (`proxy_active`) — number of open proxied
   connections (proxy mode only)
+
+The live **VPN IP** / **Your IP** rows replace the earlier *listed* exit IP. The
+older `exit_ip` field (the server's advertised IP from the server list) is still
+present in `--json` for back-compat but is no longer shown in the TUI, because
+the listed IP can differ from the IP traffic actually egresses as. While the
+first probe is in flight the TUI shows `checking…` (`ip_probing`); a probe that
+cannot complete settles to `—` and self-heals on the next 60-second cycle.
 
 On the TUI Status tab they drive a live dashboard — a throughput graph
 (↓ download / ↑ upload) with current-rate labels, a daemon-only latency
@@ -506,7 +518,7 @@ above plus state, server, mode, byte counters, proxy addresses and so on).
 Fields with no value yet, such as a rate before the first samples, are omitted.
 
 ```bash
-pvpnctl status --json | jq '{rx_rate, tx_rate, latency_ms, exit_ip}'
+pvpnctl status --json | jq '{rx_rate, tx_rate, latency_ms, vpn_ip, your_ip}'
 ```
 
 ### Port forwarding
