@@ -1051,6 +1051,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 	// Start stats broadcast + latency probe tickers
 	go d.broadcastStats(conn)
 	go d.probeLatencyLoop(conn)
+	go d.probeIPsLoop(conn)
 
 	return nil
 }
@@ -1452,6 +1453,80 @@ func (d *Daemon) probeLatencyLoop(conn *vpn.Connection) {
 			d.mu.Unlock()
 		}
 	}
+}
+
+// probeIPsLoop probes Your-IP / VPN-IP once immediately after connect and then
+// every ipProbeInterval, so a failed or changed reading self-heals without a
+// reconnect. Mirrors probeLatencyLoop's guards.
+func (d *Daemon) probeIPsLoop(conn *vpn.Connection) {
+	d.probeIPsOnce(conn, conn.Mode(), true) // immediate first probe; clears ipProbing
+
+	ticker := time.NewTicker(ipProbeInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-ticker.C:
+			d.mu.RLock()
+			cur := d.conn
+			d.mu.RUnlock()
+			if cur == nil || cur != conn {
+				return // disconnected or superseded
+			}
+			if conn.State() != vpn.StateConnected {
+				continue
+			}
+			d.probeIPsOnce(conn, conn.Mode(), false)
+		}
+	}
+}
+
+// probeIPsOnce performs the mode-appropriate location reads and stores them.
+// mode is passed in (not read from conn) so it is unit-testable without a real
+// Connect(). Proxy: yourIP via the direct path (clears pre-connect), vpnIP via
+// the netstack. Tunnel: vpnIP via the direct (tunneled) path; yourIP keeps the
+// pre-connect capture. When first is set, ipProbing is cleared afterwards. Each
+// read has its own timeout; a failed read leaves the prior value in place.
+func (d *Daemon) probeIPsOnce(conn *vpn.Connection, mode string, first bool) {
+	if mode == "proxy" {
+		if ip, ok := d.runLocate(func(ctx context.Context) (string, error) { return d.locateIP(ctx) }); ok {
+			d.storeIP(conn, func() { d.yourIP = ip; d.yourIPPreConnect = false })
+		}
+		if ip, ok := d.runLocate(func(ctx context.Context) (string, error) { return d.locateIPVia(ctx, conn) }); ok {
+			d.storeIP(conn, func() { d.vpnIP = ip })
+		}
+	} else {
+		if ip, ok := d.runLocate(func(ctx context.Context) (string, error) { return d.locateIP(ctx) }); ok {
+			d.storeIP(conn, func() { d.vpnIP = ip })
+		}
+	}
+
+	if first {
+		d.storeIP(conn, func() { d.ipProbing = false })
+	}
+}
+
+// runLocate runs one location read under its own timeout. Returns ("", false) on
+// error or empty.
+func (d *Daemon) runLocate(fn func(ctx context.Context) (string, error)) (string, bool) {
+	ctx, cancel := context.WithTimeout(d.ctx, ipProbeTimeout)
+	defer cancel()
+	ip, err := fn(ctx)
+	if err != nil || ip == "" {
+		return "", false
+	}
+	return ip, true
+}
+
+// storeIP applies set under d.mu only while conn is still the live connection,
+// so a probe that finishes after a reconnect cannot write stale state.
+func (d *Daemon) storeIP(conn *vpn.Connection, set func()) {
+	d.mu.Lock()
+	if d.conn == conn {
+		set()
+	}
+	d.mu.Unlock()
 }
 
 // latencyProbe returns the DNS probe for conn, or nil when the proxy tunnel has
