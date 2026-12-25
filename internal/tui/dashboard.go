@@ -175,16 +175,21 @@ func (m StatusModel) dashConnectionContent() string {
 	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
-// dashLiveContent is the Live panel body: exit IP, byte totals, the forwarded
-// port, the proxied-connection count in proxy mode, and — daemon mode only — a
-// latency row with a sparkline of the recent latency series. innerW bounds the
-// sparkline width. In standalone mode the latency row is omitted entirely
-// because there is no latency source (the series is all zeros).
+// dashLiveContent is the Live panel body: the live VPN IP / Your IP pair, byte
+// totals, the forwarded port, the proxied-connection count in proxy mode, and —
+// daemon mode only — a latency row with a sparkline of the recent latency
+// series. innerW bounds the sparkline width. In standalone mode the latency row
+// is omitted entirely because there is no latency source (the series is all
+// zeros).
 func (m StatusModel) dashLiveContent(innerW int) string {
 	rows := []string{StylePanelTitle.Render(i18n.T("status.panel_live"))}
 
-	if m.exitIP != "" {
-		rows = append(rows, kvRow(i18n.T("status.exit_ip"), m.exitIP))
+	if m.fromDaemon {
+		// Live-probed IPs exist only in daemon mode; omit in standalone (no probe).
+		rows = append(rows,
+			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
+			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
+		)
 	}
 	if m.stats != nil {
 		rows = append(rows,

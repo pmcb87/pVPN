@@ -43,11 +43,14 @@ type StatusModel struct {
 
 	// Live stats (M3, §10). Zero/empty while unknown; each row is omitted
 	// until its value arrives, so an older daemon leaves the view unchanged.
-	rxRate      int64  // bytes/s, averaged daemon-side
-	txRate      int64  // bytes/s
-	latencyMS   int64  // DNS-probe RTT to the tunnel DNS
-	exitIP      string // connected server's listed exit IP
-	proxyActive int    // open proxied connections (proxy mode)
+	rxRate           int64  // bytes/s, averaged daemon-side
+	txRate           int64  // bytes/s
+	latencyMS        int64  // DNS-probe RTT to the tunnel DNS
+	vpnIP            string // observed VPN egress IP (live)
+	yourIP           string // real IP (live in proxy; pre-connect capture in tunnel)
+	yourIPPreConnect bool   // yourIP is a pre-connect snapshot (tunnel mode)
+	ipProbing        bool   // initial probe in flight ("checking…")
+	proxyActive      int    // open proxied connections (proxy mode)
 
 	// Rolling throughput/latency samples for the (future) graph. Fed live
 	// from the daemon poll and the standalone byte-counter delta; a later
@@ -142,7 +145,10 @@ func (m *StatusModel) SetDisconnected() {
 	m.rxRate = 0
 	m.txRate = 0
 	m.latencyMS = 0
-	m.exitIP = ""
+	m.vpnIP = ""
+	m.yourIP = ""
+	m.yourIPPreConnect = false
+	m.ipProbing = false
 	m.proxyActive = 0
 	m.hist.clear()
 	m.lastSampleAt = time.Time{}
@@ -199,7 +205,10 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.rxRate = data.RxRate
 	m.txRate = data.TxRate
 	m.latencyMS = data.LatencyMS
-	m.exitIP = data.ExitIP
+	m.vpnIP = data.VPNIP
+	m.yourIP = data.YourIP
+	m.yourIPPreConnect = data.YourIPPreConnect
+	m.ipProbing = data.IPProbing
 	m.proxyActive = data.ProxyActive
 	m.info = vpn.ConnectionInfo{
 		ServerName:     data.Server,
@@ -314,12 +323,14 @@ func (m StatusModel) UpdateDaemon(msg tea.Msg, dc *ipc.Client) (StatusModel, tea
 			m.forwardedPort = msg.stats.ForwardedPort
 			m.forwardedProto = msg.stats.ForwardedProto
 			m.portForwardLocal = msg.stats.PortForwardLocal
-			// The exit IP is static for a connection; keep the connect-time
-			// value if a (partial) poll omits it. The proxied-connection
-			// count is live, so always refresh it.
-			if msg.stats.ExitIP != "" {
-				m.exitIP = msg.stats.ExitIP
-			}
+			// The probed IPs are live, so copy them through unconditionally:
+			// a cleared/failed value must surface as "—" and a reconnect must
+			// show "checking…" rather than keeping a stale snapshot. The
+			// proxied-connection count is live too, so always refresh it.
+			m.vpnIP = msg.stats.VPNIP
+			m.yourIP = msg.stats.YourIP
+			m.yourIPPreConnect = msg.stats.YourIPPreConnect
+			m.ipProbing = msg.stats.IPProbing
 			m.proxyActive = msg.stats.ProxyActive
 		}
 		return m, TickCmd()
@@ -552,10 +563,11 @@ func (m StatusModel) viewDisconnected() string {
 }
 
 // statsRows renders the live-stats rows (M3, §10): transfer rate, DNS-probe
-// latency, the server's exit IP and, in proxy mode, the proxied-connection
-// count. Each is omitted while its value is unknown (zero / empty) so an
-// older daemon that never reports them leaves the view as it was. Pure, so
-// it is unit-tested directly.
+// latency, the live VPN IP / Your IP pair and, in proxy mode, the
+// proxied-connection count. The rate and latency rows are omitted while their
+// value is unknown (zero) so an older daemon that never reports them leaves the
+// view as it was; the two IP rows are always shown in the connected view so
+// their "checking…"/"—" states render. Pure, so it is unit-tested directly.
 func (m StatusModel) statsRows() []string {
 	var rows []string
 	if m.rxRate > 0 || m.txRate > 0 {
@@ -565,8 +577,14 @@ func (m StatusModel) statsRows() []string {
 	if m.latencyMS > 0 {
 		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
 	}
-	if m.exitIP != "" {
-		rows = append(rows, kvRow(i18n.T("status.exit_ip"), m.exitIP))
+	if m.fromDaemon {
+		// Live-probed IPs exist only in daemon mode (the daemon runs the probes);
+		// standalone has no probe source, so omit the rows rather than show
+		// permanent placeholders.
+		rows = append(rows,
+			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
+			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),
+		)
 	}
 	if m.mode == "proxy" {
 		rows = append(rows, kvRow(i18n.T("status.proxy_active"), fmt.Sprintf("%d", m.proxyActive)))
@@ -580,7 +598,7 @@ func (m StatusModel) statsRows() []string {
 var statusLabelKeys = []string{
 	"status.server", "status.country", "status.server_ip", "status.duration",
 	"status.route", "status.port_forward", "status.upload", "status.download",
-	"status.handshake", "status.rate", "status.latency", "status.exit_ip",
+	"status.handshake", "status.rate", "status.latency", "status.vpn_ip", "status.your_ip",
 	"status.proxy_active",
 }
 
@@ -592,6 +610,22 @@ func kvRow(label, value string) string {
 		}
 	}
 	return StyleLabel.Width(width).Render(label) + StyleValue.Render("  "+value)
+}
+
+// ipRowValue formats a live-probed IP cell: the value, or "checking…" while the
+// initial probe is in flight, or "—" once a probe has returned empty/failed.
+// preConnect appends a dim "(before connect)" marker (tunnel-mode Your IP).
+func ipRowValue(ip string, preConnect, probing bool) string {
+	if ip == "" {
+		if probing {
+			return StyleDim.Render(i18n.T("status.ip_checking"))
+		}
+		return StyleDim.Render("—")
+	}
+	if preConnect {
+		return ip + " " + StyleDim.Render("("+i18n.T("status.ip_before_connect")+")")
+	}
+	return ip
 }
 
 func formatDuration(d time.Duration) string {

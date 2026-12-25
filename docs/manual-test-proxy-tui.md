@@ -77,7 +77,7 @@ any `/usr/local/bin` copy.
 6. **(T3)** Confirm the daemon agrees:
    ```bash
    ./pvpnctl status          # Mode: proxy + a Proxy: block
-   ./pvpnctl status --json   # "mode":"proxy", proxy_socks5/http, exit_ip
+   ./pvpnctl status --json   # "mode":"proxy", proxy_socks5/http, vpn_ip/your_ip
    ```
 7. **(T3)** Verify traffic really egresses through Proton via the proxy, and that
    non-proxied traffic is **not** affected:
@@ -89,11 +89,11 @@ any `/usr/local/bin` copy.
    # no proxy — should still show your REAL ISP IP:
    curl -s https://ifconfig.me ; echo
    ```
-   **Expect:** the first two return the **same Proton exit IP**; the third
-   returns your **real** IP. For a normal (non-Secure-Core) server the proxy exit
-   IP matches the Status `Exit IP` within the same `/24` (the listed server IP and
-   the NAT exit IP can differ by a few addresses — not a failure). For Secure Core
-   it may legitimately differ more.
+   **Expect:** the first two return the **same Proton exit IP**, matching the
+   Status **VPN IP** row (live-probed, so it should match the curl result exactly
+   — any server, Secure Core included); the third returns your **real** IP,
+   matching the Status **Your IP** row. Use `curl -4` for the real-IP comparison:
+   the daemon probes Proton over IPv4, so a plain curl may report your IPv6.
 
 ---
 
@@ -201,8 +201,10 @@ watch its log for `Auto-connecting to …`.
   connect *mode* comes from the TUI request, but proxy *listen addresses* and
   daemon auto-connect mode come from the on-disk file — so `s` matters for
   restart/auto-connect, not for the immediate TUI connect (Tests E2/E3).
-- **`Exit IP` is the server's listed IP, not an observed probe.** For Secure Core
-  it can differ from the curl-observed exit; compare on a plain server.
+- **`VPN IP` / `Your IP` are live probes** of Proton's `/vpn/v1/location`, so the
+  `VPN IP` row should match the proxy-curl exit exactly (any server, Secure Core
+  included). The legacy `exit_ip` field stays in `--json` for back-compat but is
+  no longer shown in the TUI.
 - **Stale daemon/binaries.** A daemon left running serves the binary and the mode
   it loaded at its start. Always `sudo pkill -f pvpnd` and restart after
   `make build`.

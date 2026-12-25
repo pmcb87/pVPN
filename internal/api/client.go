@@ -103,28 +103,7 @@ func NewClient(session *Session) *Client {
 		KeepAlive: 30 * time.Second,
 	}
 	c.transport = &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			c.mu.RLock()
-			ips := c.pinnedHosts[host]
-			c.mu.RUnlock()
-			if len(ips) == 0 {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			// Try each pinned IP in order — first one that connects wins.
-			var lastErr error
-			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			return nil, fmt.Errorf("all pinned IPs for %s unreachable: %w", host, lastErr)
-		},
+		DialContext:           c.pinnedDial(dialer.DialContext),
 		MaxIdleConns:          10,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -143,6 +122,35 @@ func NewClient(session *Session) *Client {
 		c.loginEmail = session.LoginEmail
 	}
 	return c
+}
+
+// pinnedDial wraps a base dial func with the client's pinned-host rewrite: when
+// the host has pinned IPs, each is tried in order as ip:port; otherwise base is
+// called with the original address. Shared by the default transport and by
+// per-call dialer overrides (GetLocationVia) so the rewrite lives in one place.
+func (c *Client) pinnedDial(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return base(ctx, network, addr)
+		}
+		c.mu.RLock()
+		ips := c.pinnedHosts[host]
+		c.mu.RUnlock()
+		if len(ips) == 0 {
+			return base(ctx, network, addr)
+		}
+		// Try each pinned IP in order — first one that connects wins.
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := base(ctx, network, net.JoinHostPort(ip, port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, fmt.Errorf("all pinned IPs for %s unreachable: %w", host, lastErr)
+	}
 }
 
 // SetPinnedAPIIPs installs a list of pre-resolved IP addresses for the
@@ -370,6 +378,24 @@ func IsAuthError(err error) bool {
 	return false
 }
 
+type dialOverrideKey struct{}
+
+// withDialOverride returns a context that makes the next doRequest dial through
+// dial (with the pinned-host rewrite still applied) instead of the default
+// transport. Scoped to the call, so it is concurrency-safe on a shared Client.
+// Note: the override applies to every round-trip of that logical call, so a 401
+// token refresh triggered mid-call also dials through it. That is intentional
+// and harmless — the refresh targets the same pinned Proton host and rotates the
+// token normally whether it travels direct or through the tunnel.
+func withDialOverride(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error)) context.Context {
+	return context.WithValue(ctx, dialOverrideKey{}, dial)
+}
+
+func dialOverrideFrom(ctx context.Context) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d, _ := ctx.Value(dialOverrideKey{}).(func(ctx context.Context, network, addr string) (net.Conn, error))
+	return d
+}
+
 // doRequest executes an HTTP request with auth headers and retry logic.
 // It automatically refreshes tokens on 401.
 func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, result interface{}) error {
@@ -516,7 +542,20 @@ func (c *Client) doSingleRequestOnce(ctx context.Context, method, path string, b
 	}
 	c.mu.RUnlock()
 
-	resp, err := c.httpClient.Do(req)
+	client := c.httpClient
+	if dial := dialOverrideFrom(ctx); dial != nil {
+		// One-shot client dialing through the override. Clone the default
+		// transport so TLS/timeout config stays in sync; only swap the dialer
+		// and disable keep-alives so no pooled connection on the tunnel lingers
+		// past the probe.
+		tr := c.transport.Clone()
+		tr.DialContext = c.pinnedDial(dial)
+		tr.DisableKeepAlives = true
+		oneShot := &http.Client{Timeout: DefaultTimeout, Transport: tr}
+		defer oneShot.CloseIdleConnections()
+		client = oneShot
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -667,6 +706,14 @@ func (c *Client) GetLocation(ctx context.Context) (*LocationResponse, error) {
 		return nil, err
 	}
 	return &result, nil
+}
+
+// GetLocationVia runs GetLocation but dials the (pinned) Proton API host through
+// dial instead of the default transport — used to observe the VPN egress IP by
+// sending the location request through the tunnel's netstack. All auth, retry,
+// rate-limit and app-version handling is shared with GetLocation.
+func (c *Client) GetLocationVia(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (*LocationResponse, error) {
+	return c.GetLocation(withDialOverride(ctx, dial))
 }
 
 // GetSessions returns active VPN sessions.

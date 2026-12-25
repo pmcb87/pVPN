@@ -129,8 +129,8 @@ While connected, the Status tab is a live dashboard rather than a static card:
   standalone `pvpn` has no latency source, so the row and sparkline are omitted.
 - **Connection** and **Live** info panels side by side: server IP, protocol and
   mode (or, in proxy mode, the SOCKS5/HTTP listener addresses and the
-  kill-switch-n/a note), the exit IP, byte totals, the forwarded port, and the
-  proxied-connection count.
+  kill-switch-n/a note), the live VPN IP and your real IP, byte totals, the
+  forwarded port, and the proxied-connection count.
 
 On a narrow or short terminal the dashboard falls back to the earlier
 single-column compact card.
