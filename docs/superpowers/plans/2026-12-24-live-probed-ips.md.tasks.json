@@ -1,0 +1,12 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-24-live-probed-ips.md",
+  "tasks": [
+    {"id": 1, "subject": "Task 1: API seam — GetLocationVia", "status": "pending"},
+    {"id": 2, "subject": "Task 2: IPC StatusData fields", "status": "pending"},
+    {"id": 3, "subject": "Task 3: Daemon state, pre-connect capture, fillLiveStats", "status": "pending", "blockedBy": [2]},
+    {"id": 4, "subject": "Task 4: Daemon async IP probe loop + self-heal", "status": "pending", "blockedBy": [1, 3]},
+    {"id": 5, "subject": "Task 5: TUI render + i18n", "status": "pending", "blockedBy": [2]},
+    {"id": 6, "subject": "Task 6: Integration, gates, on-device verification", "status": "pending", "blockedBy": [1, 2, 3, 4, 5]}
+  ],
+  "lastUpdated": "2026-12-24T18:30:00.000Z"
+}
