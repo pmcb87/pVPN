@@ -1,7 +1,7 @@
 # Live-Probed IPs in the Status Panel — Design
 
 **Date:** 2026-12-24
-**Status:** Design — pending spec review → user review → implementation plan
+**Status:** Design — **spec review Approved** (2026-12-24); pending user review → implementation plan
 **Author:** Patrick McBreen + Claude (subagent-driven)
 **Branch:** `feat/tui-live-ips`
 
@@ -279,3 +279,19 @@ Network is always mocked via the injected `locate` / `locateVia` seam; no test h
 - **Proxy mode without a server list / rate limits:** `GetLocation` shares the API client and
   its rate limiting; probes are infrequent (connect + 60s) and best-effort, so this is low-risk,
   but the plan should confirm probes never contend with connect-critical API calls.
+
+### Notes from spec review (fold into the plan)
+
+Three plan-level details surfaced by the spec review (all advisory; the spec was approved):
+
+- **Do not reuse the non-empty copy guard for the new fields.** `status.go:320` currently copies
+  `ExitIP` only when non-empty (`if msg.stats.ExitIP != "" { m.exitIP = … }`) to avoid flicker.
+  `yourIP`/`vpnIP` must instead copy through an *empty* value, or a cleared/failed probe could
+  never surface as `—`. The plan copies the new fields unconditionally (and lets the render logic
+  decide `checking…` vs `—` vs value).
+- **Register the new labels in `statusLabelKeys`** (`status.go:580-585`): retire `status.exit_ip`
+  *and* add `status.vpn_ip` / `status.your_ip` so the label column is width-correct (matters for
+  longer German strings).
+- **Order the reset before the pre-connect capture** at the top of `doConnect`: the field reset
+  (where `d.latencyMS = 0` is reset, `:869`) must precede the best-effort capture kick, or the
+  captured `yourIP` would be immediately wiped.
