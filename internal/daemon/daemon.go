@@ -1383,7 +1383,7 @@ func (d *Daemon) locateIP(ctx context.Context) (string, error) {
 	if d.locate != nil {
 		return d.locate(ctx)
 	}
-	loc, err := d.client.GetLocation(ctx)
+	loc, err := d.client.GetLocationProbe(ctx)
 	if err != nil {
 		return "", err
 	}

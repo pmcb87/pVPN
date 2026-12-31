@@ -396,6 +396,31 @@ func dialOverrideFrom(ctx context.Context) func(ctx context.Context, network, ad
 	return d
 }
 
+type probeRequestKey struct{}
+
+// withProbeRequest marks ctx as a best-effort background probe (the live
+// Your-IP / VPN-IP reads). A 429 on such a request does not arm the client-wide
+// cooldown, so a cosmetic probe can never block a user-initiated connect. The
+// probe still respects an already-armed cooldown via the gate in
+// doSingleRequestOnce.
+func withProbeRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeRequestKey{}, true)
+}
+
+func isProbeRequest(ctx context.Context) bool {
+	v, _ := ctx.Value(probeRequestKey{}).(bool)
+	return v
+}
+
+// withoutProbeContext strips both the dial override and the probe marker, so a
+// nested request (e.g. the token refresh a 401 triggers) runs as a first-class
+// call over the default transport and arms the cooldown normally.
+func withoutProbeContext(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, dialOverrideKey{}, nil)
+	ctx = context.WithValue(ctx, probeRequestKey{}, false)
+	return ctx
+}
+
 // doRequest executes an HTTP request with auth headers and retry logic.
 // It automatically refreshes tokens on 401.
 func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, result interface{}) error {
@@ -545,9 +570,12 @@ func (c *Client) doSingleRequestOnce(ctx context.Context, method, path string, b
 	client := c.httpClient
 	if dial := dialOverrideFrom(ctx); dial != nil {
 		// One-shot client dialing through the override. Clone the default
-		// transport so TLS/timeout config stays in sync; only swap the dialer
-		// and disable keep-alives so no pooled connection on the tunnel lingers
-		// past the probe.
+		// transport so TLS/timeout config stays in sync; only swap the dialer.
+		// No netstack connection lingers past the probe because the body is
+		// always drained and closed below and we CloseIdleConnections on return;
+		// DisableKeepAlives alone would not guarantee that under HTTP/2
+		// (ForceAttemptHTTP2 is carried over by Clone), so it is set only as a
+		// belt-and-braces hint for the HTTP/1 path.
 		tr := c.transport.Clone()
 		tr.DialContext = c.pinnedDial(dial)
 		tr.DisableKeepAlives = true
@@ -572,8 +600,13 @@ func (c *Client) doSingleRequestOnce(ctx context.Context, method, path string, b
 		if resp.StatusCode == 429 {
 			retryAfter = parseRetryAfter(resp.Header)
 			// Arm the cooldown before returning so every other caller on
-			// this client stops sending immediately, not just this one.
-			c.enterCooldown(retryAfter)
+			// this client stops sending immediately, not just this one — but
+			// a best-effort background probe must not arm it, or a cosmetic IP
+			// read could block the user's next connect. The probe still returns
+			// the 429 (with Retry-After) to its own caller.
+			if !isProbeRequest(ctx) {
+				c.enterCooldown(retryAfter)
+			}
 			if retryAfter == 0 {
 				retryAfter = defaultRateLimitCooldown
 			}
@@ -648,8 +681,16 @@ func (c *Client) refreshTokens(ctx context.Context, staleToken string) error {
 		RedirectURI:  "http://protonmail.ch",
 	}
 
+	// The 401 that triggered this refresh may have arrived on a probe or a
+	// tunnel-dialed location read. The refresh itself must go over the default
+	// transport and behave as a first-class request: rotating the single-use
+	// refresh token through a tearing tunnel can lose the response after Proton
+	// has rotated it, stranding the session. Strip the dial override and the
+	// probe marker for the refresh only; the caller's retry keeps the original
+	// context (so a location probe's retry still goes through its dialer).
+	refreshCtx := withoutProbeContext(ctx)
 	var result RefreshResponse
-	if err := c.doSingleRequest(ctx, http.MethodPost, "/auth/refresh", reqBody, &result); err != nil {
+	if err := c.doSingleRequest(refreshCtx, http.MethodPost, "/auth/refresh", reqBody, &result); err != nil {
 		return err
 	}
 
@@ -708,12 +749,20 @@ func (c *Client) GetLocation(ctx context.Context) (*LocationResponse, error) {
 	return &result, nil
 }
 
+// GetLocationProbe is GetLocation marked as a best-effort background probe: a
+// 429 will not arm the client-wide cooldown (see withProbeRequest). Used by the
+// daemon's live Your-IP read so a cosmetic probe can't block a user connect.
+func (c *Client) GetLocationProbe(ctx context.Context) (*LocationResponse, error) {
+	return c.GetLocation(withProbeRequest(ctx))
+}
+
 // GetLocationVia runs GetLocation but dials the (pinned) Proton API host through
 // dial instead of the default transport — used to observe the VPN egress IP by
-// sending the location request through the tunnel's netstack. All auth, retry,
-// rate-limit and app-version handling is shared with GetLocation.
+// sending the location request through the tunnel's netstack. It is a best-effort
+// probe (a 429 does not arm the client-wide cooldown). All auth, retry,
+// rate-limit and app-version handling is otherwise shared with GetLocation.
 func (c *Client) GetLocationVia(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (*LocationResponse, error) {
-	return c.GetLocation(withDialOverride(ctx, dial))
+	return c.GetLocation(withProbeRequest(withDialOverride(ctx, dial)))
 }
 
 // GetSessions returns active VPN sessions.
