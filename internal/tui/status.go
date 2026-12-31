@@ -50,6 +50,7 @@ type StatusModel struct {
 	yourIP           string // real IP (live in proxy; pre-connect capture in tunnel)
 	yourIPPreConnect bool   // yourIP is a pre-connect snapshot (tunnel mode)
 	ipProbing        bool   // initial probe in flight ("checking…")
+	ipStats          bool   // daemon reports live IP rows (gates them off for an older daemon)
 	proxyActive      int    // open proxied connections (proxy mode)
 
 	// Rolling throughput/latency samples for the (future) graph. Fed live
@@ -149,6 +150,7 @@ func (m *StatusModel) SetDisconnected() {
 	m.yourIP = ""
 	m.yourIPPreConnect = false
 	m.ipProbing = false
+	m.ipStats = false
 	m.proxyActive = 0
 	m.hist.clear()
 	m.lastSampleAt = time.Time{}
@@ -209,6 +211,7 @@ func (m *StatusModel) SetConnectedFromDaemon(data *ipc.StatusData) {
 	m.yourIP = data.YourIP
 	m.yourIPPreConnect = data.YourIPPreConnect
 	m.ipProbing = data.IPProbing
+	m.ipStats = data.IPStats
 	m.proxyActive = data.ProxyActive
 	m.info = vpn.ConnectionInfo{
 		ServerName:     data.Server,
@@ -323,14 +326,22 @@ func (m StatusModel) UpdateDaemon(msg tea.Msg, dc *ipc.Client) (StatusModel, tea
 			m.forwardedPort = msg.stats.ForwardedPort
 			m.forwardedProto = msg.stats.ForwardedProto
 			m.portForwardLocal = msg.stats.PortForwardLocal
-			// The probed IPs are live, so copy them through unconditionally:
-			// a cleared/failed value must surface as "—" and a reconnect must
-			// show "checking…" rather than keeping a stale snapshot. The
-			// proxied-connection count is live too, so always refresh it.
-			m.vpnIP = msg.stats.VPNIP
-			m.yourIP = msg.stats.YourIP
-			m.yourIPPreConnect = msg.stats.YourIPPreConnect
-			m.ipProbing = msg.stats.IPProbing
+			// Live-probed IPs: copy them only when the daemon actually reports
+			// them (IPStats is set only by a current daemon that is connected).
+			// Skipping the copy during a reconnect — when the poll carries no IP
+			// data — keeps the last-good values rather than flashing "—" for a
+			// frame; the daemon re-arms "checking…" and the next connected poll
+			// brings it through. A version-skewed older daemon never sets IPStats,
+			// so m.ipStats stays false and the rows stay hidden (see statsRows)
+			// instead of showing permanent "—". The proxied-connection count is
+			// live too, so always refresh it.
+			if msg.stats.IPStats {
+				m.ipStats = true
+				m.vpnIP = msg.stats.VPNIP
+				m.yourIP = msg.stats.YourIP
+				m.yourIPPreConnect = msg.stats.YourIPPreConnect
+				m.ipProbing = msg.stats.IPProbing
+			}
 			m.proxyActive = msg.stats.ProxyActive
 		}
 		return m, TickCmd()
@@ -577,10 +588,11 @@ func (m StatusModel) statsRows() []string {
 	if m.latencyMS > 0 {
 		rows = append(rows, kvRow(i18n.T("status.latency"), fmt.Sprintf("%d ms", m.latencyMS)))
 	}
-	if m.fromDaemon {
-		// Live-probed IPs exist only in daemon mode (the daemon runs the probes);
-		// standalone has no probe source, so omit the rows rather than show
-		// permanent placeholders.
+	if m.fromDaemon && m.ipStats {
+		// Live-probed IPs exist only in daemon mode (the daemon runs the probes),
+		// and only on a daemon that reports them (m.ipStats) — standalone has no
+		// probe source and an older daemon sends no IP fields, so in both cases
+		// omit the rows rather than show permanent placeholders.
 		rows = append(rows,
 			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
 			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),

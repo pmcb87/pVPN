@@ -184,8 +184,9 @@ func (m StatusModel) dashConnectionContent() string {
 func (m StatusModel) dashLiveContent(innerW int) string {
 	rows := []string{StylePanelTitle.Render(i18n.T("status.panel_live"))}
 
-	if m.fromDaemon {
-		// Live-probed IPs exist only in daemon mode; omit in standalone (no probe).
+	if m.fromDaemon && m.ipStats {
+		// Live-probed IPs exist only in daemon mode and only on a daemon that
+		// reports them; omit in standalone (no probe) and against an older daemon.
 		rows = append(rows,
 			kvRow(i18n.T("status.vpn_ip"), ipRowValue(m.vpnIP, false, m.ipProbing)),
 			kvRow(i18n.T("status.your_ip"), ipRowValue(m.yourIP, m.yourIPPreConnect, m.ipProbing)),

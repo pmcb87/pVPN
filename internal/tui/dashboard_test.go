@@ -31,6 +31,7 @@ func TestViewConnectedRenders(t *testing.T) {
 		State: "Connected", Server: "US#1", ServerIP: "1.2.3.4",
 		Country: "US", EntryCountry: "CH", Protocol: "WireGuard",
 		RxRate: 2048, TxRate: 1024, LatencyMS: 37, ExitIP: "203.0.113.9",
+		IPStats: true, VPNIP: "185.98.169.79",
 		RxBytes: 1 << 20, TxBytes: 1 << 19,
 	})
 	for i := 0; i < 5; i++ {

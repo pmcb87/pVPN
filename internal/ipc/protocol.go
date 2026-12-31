@@ -87,6 +87,11 @@ type StatusData struct {
 	VPNIP            string `json:"vpn_ip,omitempty"`              // observed VPN egress IP
 	YourIPPreConnect bool   `json:"your_ip_pre_connect,omitempty"` // YourIP was captured before connect (tunnel mode)
 	IPProbing        bool   `json:"ip_probing,omitempty"`          // an initial IP probe is in flight ("checking…")
+	// IPStats marks a daemon that supports the live-probed IP rows. A version-
+	// skewed older daemon omits it, so the TUI can gate the rows on it and not
+	// show permanent "—" rows against a daemon that never reports IPs. Set true
+	// whenever this daemon reports a connected status.
+	IPStats bool `json:"ip_stats,omitempty"`
 }
 
 type ServerEntry struct {

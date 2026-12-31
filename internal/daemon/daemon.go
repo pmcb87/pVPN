@@ -642,6 +642,7 @@ func (d *Daemon) fillLiveStats(data *ipc.StatusData, exitIP string, proxyActive 
 	data.VPNIP = vpnIP
 	data.YourIPPreConnect = preConnect
 	data.IPProbing = probing
+	data.IPStats = true // this daemon supports the live-probed IP rows
 	if data.Mode == "proxy" {
 		data.ProxyActive = proxyActive
 	}

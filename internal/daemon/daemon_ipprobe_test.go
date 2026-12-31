@@ -30,6 +30,9 @@ func TestFillLiveStatsSurfacesIPs(t *testing.T) {
 	if data.ExitIP != "79.127.185.164" {
 		t.Errorf("exit IP (back-compat) dropped: %+v", data)
 	}
+	if !data.IPStats {
+		t.Errorf("IPStats not set (daemon must advertise IP-row support): %+v", data)
+	}
 }
 
 // Pre-connect capture (tunnel) records the real IP and marks it pre-connect.
