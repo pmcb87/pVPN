@@ -507,8 +507,11 @@ The live **VPN IP** / **Your IP** rows replace the earlier *listed* exit IP. The
 older `exit_ip` field (the server's advertised IP from the server list) is still
 present in `--json` for back-compat but is no longer shown in the TUI, because
 the listed IP can differ from the IP traffic actually egresses as. While the
-first probe is in flight the TUI shows `checking…` (`ip_probing`); a probe that
-cannot complete settles to `—` and self-heals on the next 60-second cycle.
+first probe is in flight the TUI shows `checking…` (`ip_probing`), retrying
+quickly until a reading lands; a probe that then fails keeps the last good value,
+re-probing every 60 seconds, and the rows re-check automatically after a
+reconnect. The rows appear only against a daemon that reports them, so an older
+daemon or a standalone `pvpn` leaves the view unchanged.
 
 On the TUI Status tab they drive a live dashboard — a throughput graph
 (↓ download / ↑ upload) with current-rate labels, a daemon-only latency
