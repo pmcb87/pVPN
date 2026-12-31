@@ -1069,6 +1069,17 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 }
 
 func (d *Daemon) cmdDisconnect() *ipc.Response {
+	// Serialize against doConnect. doConnect holds connectMu, nils d.conn early
+	// (line ~913) and publishes the new connection only at the very end; a
+	// disconnect arriving in that window would otherwise see d.conn == nil and
+	// return OK as a no-op, leaving the daemon Connected after an explicit
+	// disconnect. Taking connectMu makes the disconnect wait for the in-flight
+	// connect to finish, then tear down the connection it published. Safe from
+	// deadlock: cmdDisconnect is only dispatched from handleCommand, which holds
+	// no locks, and the lock order (connectMu → d.mu) matches doConnect.
+	d.connectMu.Lock()
+	defer d.connectMu.Unlock()
+
 	d.mu.Lock()
 	conn := d.conn
 	d.conn = nil

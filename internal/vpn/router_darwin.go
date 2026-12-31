@@ -101,6 +101,13 @@ func (r *darwinRouter) Up(tunnelIf string, serverIP net.IP) error {
 	plan := tunnelRoutePlan(serverIP, gw, r.utunIdx)
 	for _, m := range plan {
 		if err := r.writeRoute(m); err != nil {
+			// Roll back the routes already installed so a partially-applied
+			// plan does not leak. doConnect stores the router in c.routes only
+			// AFTER Up() returns nil, so on failure teardown never calls Down()
+			// — without this, a reject route added before the failure (e.g.
+			// `::/1 reject`) would blackhole half of IPv6 until reboot. Down()
+			// deletes exactly r.added and is idempotent (ESRCH swallowed).
+			_ = r.Down()
 			return err
 		}
 		r.added = append(r.added, m)
