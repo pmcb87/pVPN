@@ -231,6 +231,50 @@ func TestBuildRules_ForwardChainNoBroadAccept(t *testing.T) {
 	}
 }
 
+func TestBuildEnableScript_AtomicReplace(t *testing.T) {
+	// Enable must apply as ONE nft transaction: ensure-exists, delete, then
+	// recreate the table, so there is never an instant with no drop policy
+	// (which would leak cleartext over the physical NIC on every reconnect).
+	script := buildEnableScript(net.ParseIP("203.0.113.5"),
+		[]net.IP{net.ParseIP("185.70.42.1"), net.ParseIP("185.70.42.2")})
+
+	addIdx := strings.Index(script, "add table inet "+tableName)
+	delIdx := strings.Index(script, "delete table inet "+tableName)
+	tblIdx := strings.Index(script, "table inet "+tableName+" {")
+	if addIdx < 0 || delIdx < 0 || tblIdx < 0 {
+		t.Fatalf("script missing add/delete/recreate of the table:\n%s", script)
+	}
+	if addIdx >= delIdx || delIdx >= tblIdx {
+		t.Errorf("expected add < delete < recreate (atomic replace), got add=%d delete=%d recreate=%d:\n%s",
+			addIdx, delIdx, tblIdx, script)
+	}
+
+	// The atomic replace must carry the FULL protection — the drop policy, both
+	// chains — not a reduced ruleset.
+	for _, want := range []string{"policy drop", "chain output {", "chain forward {"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("atomic enable script missing %q:\n%s", want, script)
+		}
+	}
+
+	// API IPs are seeded in the SAME transaction (no empty-allowlist window).
+	if !strings.Contains(script, "add element inet "+tableName+" "+reconnectSet+" { 185.70.42.1, 185.70.42.2 }") {
+		t.Errorf("script does not seed API IPs atomically:\n%s", script)
+	}
+}
+
+func TestBuildEnableScript_NoAPIIPs(t *testing.T) {
+	// With no pinned API IPs there is no `add element`, but it is still a valid
+	// atomic replace (delete + recreate in one transaction).
+	script := buildEnableScript(net.ParseIP("1.2.3.4"), nil)
+	if strings.Contains(script, "add element") {
+		t.Errorf("unexpected add element with no API IPs:\n%s", script)
+	}
+	if !strings.Contains(script, "delete table inet "+tableName) {
+		t.Errorf("script missing atomic delete:\n%s", script)
+	}
+}
+
 func TestBuildRules_StableAcrossServerIPs(t *testing.T) {
 	// Structural rules (policy, LAN, DNS, DHCP, established) should be
 	// identical regardless of which server IP is plugged in. Only the

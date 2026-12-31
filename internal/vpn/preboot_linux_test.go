@@ -97,6 +97,40 @@ func TestBuildPrebootRules_UsesOifname(t *testing.T) {
 	}
 }
 
+func TestBuildPrebootRules_HasForwardChain(t *testing.T) {
+	// The preboot ruleset must filter FORWARDED traffic too (containers, VMs,
+	// bridges), exactly like the runtime buildRules forward chain (F-16b).
+	// Without it, forwarded packets bypass the kill switch for the whole boot
+	// window — the runtime leak, reopened at boot.
+	rules := buildPrebootRules(net.ParseIP("1.2.3.4"), []net.IP{net.ParseIP("5.6.7.8")})
+	if !strings.Contains(rules, "chain forward {") {
+		t.Fatalf("preboot ruleset missing forward chain:\n%s", rules)
+	}
+	if !strings.Contains(rules, "type filter hook forward priority filter; policy drop;") {
+		t.Errorf("preboot forward chain missing or wrong hook/policy:\n%s", rules)
+	}
+
+	// Assert on the forward-chain body specifically: it must allow the tunnel,
+	// the pinned server/API IPs, and LAN, then drop.
+	fwdStart := strings.Index(rules, "chain forward {")
+	fwdBody := rules[fwdStart:]
+	if end := strings.Index(fwdBody, "\n    }"); end > 0 {
+		fwdBody = fwdBody[:end]
+	}
+	for _, r := range []string{
+		`oifname "` + InterfaceName + `" accept`,
+		"ip daddr 5.6.7.8 accept", // pinned API IP forwarded
+		"ip daddr 10.0.0.0/8 accept",
+		"ip daddr 172.16.0.0/12 accept",
+		"ip daddr 192.168.0.0/16 accept",
+		"drop",
+	} {
+		if !strings.Contains(fwdBody, r) {
+			t.Errorf("preboot forward chain missing %q:\n%s", r, fwdBody)
+		}
+	}
+}
+
 func TestBuildPrebootRules_NoBroadDNSOrEstablished(t *testing.T) {
 	// Same F-1 / F-2 rules as the runtime ruleset.
 	rules := buildPrebootRules(net.ParseIP("1.2.3.4"), nil)

@@ -261,6 +261,30 @@ table inet %s {
 
         drop
     }
+
+    # Forwarded-traffic chain — mirrors the runtime forward chain (F-16b) so
+    # container / VM / bridge traffic is filtered during the whole boot window,
+    # not just host-originated traffic. Without it, forwarded packets bypass the
+    # preboot kill switch entirely until pvpnd replaces this table with its
+    # runtime version. Same allowlist shape as the output chain (minus loopback
+    # and DHCP, which are never forwarded).
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        # Forwarded out the tunnel (a no-op until pvpn0 exists at boot).
+        oifname "%s" accept
+
+%s
+
+%s
+
+        # LAN ranges (covers docker0 / libvirt + KVM bridges)
+        ip daddr 10.0.0.0/8 accept
+        ip daddr 172.16.0.0/12 accept
+        ip daddr 192.168.0.0/16 accept
+
+        drop
+    }
 }
-`, tableName, InterfaceName, serverLine, apiBlock)
+`, tableName, InterfaceName, serverLine, apiBlock, InterfaceName, serverLine, apiBlock)
 }
