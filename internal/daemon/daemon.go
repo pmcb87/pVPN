@@ -43,6 +43,14 @@ type Daemon struct {
 	// netmon events don't pile up multiple in-flight retries.
 	initSessionMu sync.Mutex
 
+	// cfgMu guards all access to *cfg. Config.Reload() does a whole-struct
+	// overwrite (*c = *fresh); without this a TUI settings Reload racing a
+	// background connect or the stats broadcaster is a torn read of the config
+	// struct. Reads go through cfgSnapshot (RLock, value copy — safe because
+	// Config's mutators always reassign slice fields, never mutate backing in
+	// place), the reload/modify clusters through withConfig (Lock). cfgMu is a
+	// leaf: never acquire d.mu or connectMu while holding it.
+	cfgMu  sync.RWMutex
 	cfg    *config.Config
 	client *api.Client
 	store  *api.SessionStore
@@ -161,7 +169,7 @@ func (d *Daemon) Run(socketPath string) error {
 	// Surface any profiles skipped at load (D12): a malformed [[profile]]
 	// is skipped-with-warning, never a startup failure, so the only place
 	// the user learns about it is the daemon log.
-	logProfileWarnings(d.cfg.ProfileWarnings)
+	logProfileWarnings(d.cfgSnapshot().ProfileWarnings)
 
 	// Pin the API client's resolver to the IPs written on the last
 	// successful connect. At boot, the preboot kill switch blocks DNS
@@ -430,8 +438,27 @@ func (d *Daemon) noteInitResult(err error) {
 	d.initNextAttempt = time.Now().Add(wait)
 }
 
+// cfgSnapshot returns a consistent copy of the config under the read lock. The
+// copy is shallow, which is safe: Config's mutators (Reload, AddHistory, Save)
+// reassign slice fields wholesale rather than mutating their backing arrays in
+// place, so a snapshot never shares mutable memory with a later writer.
+func (d *Daemon) cfgSnapshot() config.Config {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	return *d.cfg
+}
+
+// withConfig runs fn with the config under the write lock, for the
+// reload/modify/save clusters that must be atomic against readers and against
+// each other. fn must not acquire d.mu or connectMu (cfgMu is a leaf lock).
+func (d *Daemon) withConfig(fn func(*config.Config)) {
+	d.cfgMu.Lock()
+	defer d.cfgMu.Unlock()
+	fn(d.cfg)
+}
+
 func (d *Daemon) autoConnect() {
-	if !d.cfg.Connection.AutoConnect {
+	if !d.cfgSnapshot().Connection.AutoConnect {
 		return
 	}
 	// Wait for session init to finish (no fixed timeout — just wait for the signal)
@@ -458,10 +485,12 @@ func (d *Daemon) doAutoConnect() {
 		return
 	}
 
+	cfg := d.cfgSnapshot()
+
 	// A configured auto-connect profile takes precedence over the smart
 	// last-country heuristic. Resolve it through the same profile path a
 	// manual `connect --profile` uses, so overrides apply identically.
-	if name := d.cfg.Connection.AutoConnectProfile; name != "" {
+	if name := cfg.Connection.AutoConnectProfile; name != "" {
 		server, protocol, mode, ov, err := d.resolveProfileConnect(name, "")
 		if err != nil {
 			log.Printf("Auto-connect profile %q: %v", name, err)
@@ -477,11 +506,11 @@ func (d *Daemon) doAutoConnect() {
 	// Smart auto-connect: use last country + saved filters to find best server
 	filter := api.ServerFilter{
 		OnlineOnly: true,
-		Country:    d.cfg.Server.LastCountry,
-		Tor:        d.cfg.Server.FilterTor,
-		Streaming:  d.cfg.Server.FilterStreaming,
-		SecureCore: d.cfg.Server.FilterSecureCore,
-		P2P:        d.cfg.Server.FilterP2P,
+		Country:    cfg.Server.LastCountry,
+		Tor:        cfg.Server.FilterTor,
+		Streaming:  cfg.Server.FilterStreaming,
+		SecureCore: cfg.Server.FilterSecureCore,
+		P2P:        cfg.Server.FilterP2P,
 	}
 	server := api.FindFastestServer(servers, filter, d.userTier())
 
@@ -503,7 +532,7 @@ func (d *Daemon) doAutoConnect() {
 	}
 
 	log.Printf("Auto-connecting to %s (%s)...", server.Name, server.ExitCountry)
-	if err := d.doConnect(server, d.cfg.Connection.Protocol, d.cfg.Connection.Mode, nil); err != nil {
+	if err := d.doConnect(server, cfg.Connection.Protocol, cfg.Connection.Mode, nil); err != nil {
 		log.Printf("Auto-connect failed: %v", err)
 	}
 }
@@ -718,11 +747,12 @@ func (d *Daemon) cmdConnect(params json.RawMessage) *ipc.Response {
 			return &ipc.Response{OK: false, Error: fmt.Sprintf("server not found: %s", p.Server)}
 		}
 
+		cfg := d.cfgSnapshot()
 		protocol = p.Protocol
 		if protocol == "" {
-			protocol = d.cfg.Connection.Protocol
+			protocol = cfg.Connection.Protocol
 		}
-		mode = resolveMode(p.Mode, d.cfg.Connection.Mode)
+		mode = resolveMode(p.Mode, cfg.Connection.Mode)
 	}
 
 	// Connect in background, return immediately. The doConnect context
@@ -778,8 +808,12 @@ type featureOverride struct {
 // fresh-config contract the rest of the connect path relies on) and resolves
 // the requested profile to a server + effective protocol/mode + overrides.
 func (d *Daemon) buildProfileConnect(p ipc.ConnectParams) (*api.LogicalServer, string, string, *featureOverride, error) {
-	d.cfg.Reload()
-	logProfileWarnings(d.cfg.ProfileWarnings)
+	var warnings []config.ProfileWarning
+	d.withConfig(func(c *config.Config) {
+		c.Reload()
+		warnings = c.ProfileWarnings
+	})
+	logProfileWarnings(warnings)
 	return d.resolveProfileConnect(p.Profile, p.Mode)
 }
 
@@ -811,8 +845,9 @@ func (d *Daemon) resolveProfileConnect(name, reqMode string) (*api.LogicalServer
 		return nil, "", "", nil, err
 	}
 
-	protocol := firstNonEmpty(prof.Protocol, d.cfg.Connection.Protocol)
-	mode := resolveMode(prof.Mode, resolveMode(reqMode, d.cfg.Connection.Mode))
+	cfg := d.cfgSnapshot()
+	protocol := firstNonEmpty(prof.Protocol, cfg.Connection.Protocol)
+	mode := resolveMode(prof.Mode, resolveMode(reqMode, cfg.Connection.Mode))
 	ov := &featureOverride{
 		protocol:  prof.Protocol,
 		mode:      prof.Mode,
@@ -826,7 +861,8 @@ func (d *Daemon) resolveProfileConnect(name, reqMode string) (*api.LogicalServer
 // findProfile returns the profile named name (case-insensitive) from the
 // current config.
 func (d *Daemon) findProfile(name string) (config.ProfileConfig, bool) {
-	for _, p := range d.cfg.Profiles {
+	cfg := d.cfgSnapshot()
+	for _, p := range cfg.Profiles {
 		if strings.EqualFold(p.Name, name) {
 			return p, true
 		}
@@ -837,11 +873,12 @@ func (d *Daemon) findProfile(name string) (config.ProfileConfig, bool) {
 // profileNames lists the configured profile names for an error message, or
 // "none" when there are no profiles.
 func (d *Daemon) profileNames() string {
-	if len(d.cfg.Profiles) == 0 {
+	cfg := d.cfgSnapshot()
+	if len(cfg.Profiles) == 0 {
 		return "none"
 	}
-	names := make([]string, 0, len(d.cfg.Profiles))
-	for _, p := range d.cfg.Profiles {
+	names := make([]string, 0, len(cfg.Profiles))
+	for _, p := range cfg.Profiles {
 		names = append(names, p.Name)
 	}
 	return strings.Join(names, ", ")
@@ -853,13 +890,14 @@ func (d *Daemon) profileNames() string {
 // there). With ov == nil and a non-proxy mode this is byte-identical to the
 // pre-M3 inline construction — the zero-regression guarantee.
 func (d *Daemon) effectiveFeatures(mode string, ov *featureOverride) (api.CertificateFeatures, bool) {
+	cfg := d.cfgSnapshot()
 	cf := api.CertificateFeatures{
-		NetShieldLevel: d.cfg.Features.NetShield,
-		SplitTCP:       d.cfg.Features.VPNAccelerator,
-		RandomNAT:      !d.cfg.Features.ModerateNAT,
-		PortForwarding: d.cfg.Features.PortForwarding,
+		NetShieldLevel: cfg.Features.NetShield,
+		SplitTCP:       cfg.Features.VPNAccelerator,
+		RandomNAT:      !cfg.Features.ModerateNAT,
+		PortForwarding: cfg.Features.PortForwarding,
 	}
-	killSwitch := d.cfg.Connection.KillSwitch
+	killSwitch := cfg.Connection.KillSwitch
 	applyOverride(&cf, &killSwitch, ov)
 	if mode == "proxy" {
 		killSwitch = false
@@ -925,7 +963,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 
 	// Reload config so we pick up any settings the TUI changed
 	// (kill switch, netshield, etc.) since the daemon started.
-	d.cfg.Reload()
+	d.withConfig(func(c *config.Config) { c.Reload() })
 
 	// Cap the initial connect attempt so a stuck handshake or hung
 	// TLS dial can't wedge the daemon forever. Derived from d.ctx so
@@ -974,13 +1012,14 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 		return fmt.Errorf("request certificate: %w", err)
 	}
 
+	cfg := d.cfgSnapshot()
 	conn := vpn.NewConnection(d.client, dnsBackend)
-	conn.EnableReconnect(d.cfg.Connection.Reconnect)
+	conn.EnableReconnect(cfg.Connection.Reconnect)
 	if mode == "proxy" {
-		if err := d.cfg.Proxy.Validate(); err != nil {
+		if err := cfg.Proxy.Validate(); err != nil {
 			return err
 		}
-		conn.SetProxyConfig(d.cfg.Proxy.Socks5Listen, d.cfg.Proxy.HTTPListen)
+		conn.SetProxyConfig(cfg.Proxy.Socks5Listen, cfg.Proxy.HTTPListen)
 	}
 
 	// Wire up event broadcasting
@@ -1030,7 +1069,7 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 
 	// killSwitch already reflects the proxy-mode rule (always off) and any
 	// profile override — see effectiveFeatures above.
-	if err := conn.Connect(ctx, server, kp, cert, certFeatures, killSwitch, protocol, d.cfg.DNS.CustomDNS, mode); err != nil {
+	if err := conn.Connect(ctx, server, kp, cert, certFeatures, killSwitch, protocol, cfg.DNS.CustomDNS, mode); err != nil {
 		return err
 	}
 
@@ -1054,11 +1093,13 @@ func (d *Daemon) doConnect(server *api.LogicalServer, protocol, mode string, ov 
 
 	// Reload config from disk before saving so we don't clobber settings
 	// changed by the TUI (e.g., kill switch, protocol) with stale values.
-	d.cfg.Reload()
-	d.cfg.Server.LastServer = server.Name
-	d.cfg.Server.LastCountry = server.ExitCountry
-	d.cfg.AddHistory(server.Name)
-	d.cfg.Save()
+	d.withConfig(func(c *config.Config) {
+		c.Reload()
+		c.Server.LastServer = server.Name
+		c.Server.LastCountry = server.ExitCountry
+		c.AddHistory(server.Name)
+		c.Save()
+	})
 
 	// Start stats broadcast + latency probe tickers
 	go d.broadcastStats(conn)
@@ -1177,9 +1218,12 @@ func (d *Daemon) cmdLogout() *ipc.Response {
 func (d *Daemon) cmdSettings(params json.RawMessage) *ipc.Response {
 	// Reload config from disk to pick up TUI changes, then apply any
 	// settings that can take effect on a live connection.
-	oldKS := d.cfg.Connection.KillSwitch
-	d.cfg.Reload()
-	newKS := d.cfg.Connection.KillSwitch
+	var oldKS, newKS bool
+	d.withConfig(func(c *config.Config) {
+		oldKS = c.Connection.KillSwitch
+		c.Reload()
+		newKS = c.Connection.KillSwitch
+	})
 
 	// Apply kill switch change to the live connection immediately
 	if oldKS != newKS {
@@ -1195,7 +1239,8 @@ func (d *Daemon) cmdSettings(params json.RawMessage) *ipc.Response {
 		}
 	}
 
-	return &ipc.Response{OK: true, Data: ipc.MarshalData(d.cfg)}
+	snap := d.cfgSnapshot()
+	return &ipc.Response{OK: true, Data: ipc.MarshalData(&snap)}
 }
 
 func (d *Daemon) userTier() int {
@@ -1319,7 +1364,7 @@ func (d *Daemon) retryInitSessionIfStuck() {
 		d.mu.RLock()
 		recovered := len(d.serverList) > 0 && d.conn == nil
 		d.mu.RUnlock()
-		if recovered && d.cfg.Connection.AutoConnect {
+		if recovered && d.cfgSnapshot().Connection.AutoConnect {
 			go d.doAutoConnect()
 		}
 	}()
