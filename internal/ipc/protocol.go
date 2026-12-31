@@ -79,8 +79,19 @@ type StatusData struct {
 	RxRate      int64  `json:"rx_rate,omitempty"`      // bytes/s, averaged over 3 samples
 	TxRate      int64  `json:"tx_rate,omitempty"`      // bytes/s
 	LatencyMS   int64  `json:"latency_ms,omitempty"`   // DNS probe RTT to tunnel DNS
-	ExitIP      string `json:"exit_ip,omitempty"`      // connected server's listed exit IP
+	ExitIP      string `json:"exit_ip,omitempty"`      // connected server's listed exit IP (kept for back-compat; no longer rendered)
 	ProxyActive int    `json:"proxy_active,omitempty"` // open proxied connections (proxy mode)
+
+	// Live-probed IPs (observed via Proton /vpn/v1/location). All optional.
+	YourIP           string `json:"your_ip,omitempty"`             // real IP (direct path, or pre-connect capture in tunnel mode)
+	VPNIP            string `json:"vpn_ip,omitempty"`              // observed VPN egress IP
+	YourIPPreConnect bool   `json:"your_ip_pre_connect,omitempty"` // YourIP was captured before connect (tunnel mode)
+	IPProbing        bool   `json:"ip_probing,omitempty"`          // an initial IP probe is in flight ("checking…")
+	// IPStats marks a daemon that supports the live-probed IP rows. A version-
+	// skewed older daemon omits it, so the TUI can gate the rows on it and not
+	// show permanent "—" rows against a daemon that never reports IPs. Set true
+	// whenever this daemon reports a connected status.
+	IPStats bool `json:"ip_stats,omitempty"`
 }
 
 type ServerEntry struct {

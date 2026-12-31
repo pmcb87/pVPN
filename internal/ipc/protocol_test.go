@@ -4,8 +4,33 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 )
+
+func TestStatusDataIPFieldsRoundTrip(t *testing.T) {
+	sd := StatusData{
+		State: "connected", YourIP: "72.14.201.205", VPNIP: "185.98.169.79",
+		YourIPPreConnect: true, IPProbing: true,
+	}
+	b, err := json.Marshal(sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"your_ip"`, `"vpn_ip"`, `"your_ip_pre_connect"`, `"ip_probing"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("marshaled StatusData missing %s: %s", key, b)
+		}
+	}
+	var out StatusData
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.YourIP != sd.YourIP || out.VPNIP != sd.VPNIP ||
+		!out.YourIPPreConnect || !out.IPProbing {
+		t.Errorf("round-trip mismatch: %+v", out)
+	}
+}
 
 func TestMarshalData(t *testing.T) {
 	data := MarshalData(StatusData{State: "Connected", Server: "CH#1"})

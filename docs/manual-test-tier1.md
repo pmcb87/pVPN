@@ -49,7 +49,7 @@ Pass if:
 - [ ] **No literal `NaN`** anywhere, and **no stray dates** along the bottom axis.
 - [ ] **Latency sparkline** next to the latency row, animating.
 - [ ] Two panels side by side — **Connection** (server IP, protocol, mode) and
-      **Live** (exit IP, byte totals).
+      **Live** (VPN IP, Your IP, byte totals).
 
 ## Test B — Resize / compact fallback
 
