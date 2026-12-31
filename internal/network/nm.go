@@ -2,7 +2,6 @@ package network
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"os"
 
@@ -104,21 +103,17 @@ func (b *NMBackend) setDNSViaConfD(servers []net.IP) error {
 	// Check if another service owns resolv.conf — if so, the conf.d
 	// approach won't work (they'll overwrite). Skip DNS and warn.
 	if owner := resolvConfOwner(); owner != "" {
-		// NOTE: this returns success while pVPN has NO control of DNS.
-		// The previous comment here claimed queries still go through the
-		// tunnel; that is only true of queries addressed to 10.2.0.1, and
-		// nothing in this branch makes the system send any. The resolver
-		// stays whatever the other manager configured, which is usually
-		// the LAN router, and buildRules deliberately permits LAN egress
-		// so local network access keeps working. Those queries therefore
-		// reach the ISP in plaintext.
-		//
-		// direct.go returns a hard error for this same condition. Making
-		// the two consistent would break connects that currently succeed
-		// (mainly Tailscale users), so it is left as the owner's call
-		// rather than changed silently here.
-		log.Printf("warning: DNS managed by %s — VPN DNS override skipped. VPN tunnel is active; for Proton DNS (NetShield etc.) consider enabling systemd-resolved.", owner)
-		return nil
+		// Fail closed. The conf.d override does not take effect while another
+		// manager owns /etc/resolv.conf: the system resolver stays whatever
+		// that manager set (usually the LAN router), and buildRules permits LAN
+		// egress, so every DNS query would reach the ISP in plaintext for the
+		// whole session. Returning success here was a silent leak; abort the
+		// connect instead, matching direct.go's hard error for the same
+		// condition. Users who intentionally run another DNS manager (e.g.
+		// Tailscale) should enable systemd-resolved so the resolved path is
+		// used, which integrates per-link without overwriting resolv.conf.
+		return fmt.Errorf("DNS is managed by %s — pVPN cannot set VPN DNS without leaking queries. "+
+			"Enable systemd-resolved to use Proton DNS, or stop the other DNS manager", owner)
 	}
 
 	conf := "[global-dns-domain-*]\nservers="
