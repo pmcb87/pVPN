@@ -28,8 +28,8 @@ Whole-fork `/code-review max` (working tree clean, so the whole fork-vs-upstream
 - [ ] **#15 🔴 session store group-readable + machine-id-derived key** (`internal/api/session.go:61`). Any admin-group local process can decrypt tokens + Ed25519 key. Fix: root-only 0600 + expose state to TUI via IPC, or derive key from a real secret.
 - [x] **#5 ✅ netstackTunnel.Stats() nil-deref race fixed** (`internal/vpn/netstacktunnel.go`; commit 0e75f8f). Stats()/Net() check-then-deref'd fields cleanup() niled → daemon crash. Fixed: mutex guards the teardown-mutable handles (snapshot under lock in Stats/Net; snapshot+nil under lock then close outside in cleanup) + `-race` regression test. **Note: the sibling instances the reviewer flagged — stealth TLSBind reader/writer, darwinRouter RefreshLAN vs Down — are NOT yet fixed; track as #5b.**
 - [ ] **#6 🔴 d.cfg data race** (`internal/config/config.go:336` Reload whole-struct overwrite vs concurrent reads). Fix: guard d.cfg with a mutex / snapshot under lock.
-- [ ] **#7 🔴 disconnect racing in-flight connect is lost** (`internal/daemon/daemon.go:1071`) → Connected after an explicit disconnect. Fix: cmdDisconnect takes connectMu, or a disconnect-requested flag doConnect checks.
-- [ ] **#10 🔴 macOS partial-route leak on connect failure** (`internal/vpn/router_darwin.go:103`). Orphaned router leaves `::/1 reject` blackholing IPv6. Fix: delete r.added on Up() error.
+- [x] **#7 ✅ disconnect racing connect now honored** (`internal/daemon/daemon.go` cmdDisconnect; commit 743fdef). Was: disconnect in doConnect's d.conn==nil window returned OK no-op → Connected after explicit disconnect. Fixed: cmdDisconnect takes connectMu (same lock order as doConnect).
+- [x] **#10 ✅ macOS partial-route leak fixed** (`internal/vpn/router_darwin.go` Up; commit 743fdef). Fixed: Up() rolls back via the idempotent Down() on any writeRoute failure, so a partial plan (e.g. `::/1 reject`) can't orphan.
 
 ### Batch 2 — resource leaks / robustness (AFTER Batch 1)
 - [ ] **#9** DirectBackend leaves resolv.conf at dead 10.2.0.1 after disconnect (`internal/network/direct.go:72`).
