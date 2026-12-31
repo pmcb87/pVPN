@@ -51,20 +51,24 @@ func (b *TLSBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	return []conn.ReceiveFunc{b.makeReceiveFunc()}, port, nil
 }
 
-// getConn returns the active TLS connection, establishing it if needed.
-func (b *TLSBind) getConn() (*tls.Conn, error) {
+// getConn establishes the connection if needed and returns the current framing
+// reader and writer, both captured under the lock. The hot Send/Receive paths
+// use these locals rather than touching b.reader / b.writer directly, because
+// Close() nils those fields concurrently — reading them unlocked was a data
+// race and could nil-deref mid-teardown.
+func (b *TLSBind) getConn() (*FrameReader, *FrameWriter, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed {
-		return nil, net.ErrClosed
+		return nil, nil, net.ErrClosed
 	}
 
-	c, err := b.getConnLocked()
-	if err != nil {
+	if _, err := b.getConnLocked(); err != nil {
 		b.closed = true
+		return nil, nil, err
 	}
-	return c, err
+	return b.reader, b.writer, nil
 }
 
 func (b *TLSBind) getConnLocked() (*tls.Conn, error) {
@@ -148,13 +152,12 @@ func (b *TLSBind) upgradeTLS() error {
 
 func (b *TLSBind) makeReceiveFunc() conn.ReceiveFunc {
 	return func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
-		c, err := b.getConn()
+		reader, _, err := b.getConn()
 		if err != nil {
 			return 0, err
 		}
-		_ = c // connection is used via b.reader
 
-		n, err := b.reader.ReadPacket(packets[0])
+		n, err := reader.ReadPacket(packets[0])
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				// Socket error — close so next getConn reconnects
@@ -204,13 +207,13 @@ func (b *TLSBind) SetMark(mark uint32) error {
 
 // Send writes WireGuard packets via TunSafe framing over the TLS connection.
 func (b *TLSBind) Send(bufs [][]byte, ep conn.Endpoint) error {
-	_, err := b.getConn()
+	_, writer, err := b.getConn()
 	if err != nil {
 		return err
 	}
 
 	for _, buf := range bufs {
-		if err := b.writer.WritePacket(buf); err != nil {
+		if err := writer.WritePacket(buf); err != nil {
 			return err
 		}
 	}
