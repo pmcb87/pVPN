@@ -1488,13 +1488,15 @@ func acceptTunnelVPNIP(probed, realIP string) bool {
 
 // dueForProbe decides whether the IP-probe loop should run a network probe this
 // tick. Before the first value lands it retries quickly (bounded) so the UI does
-// not sit at "checking…"/"—" for the full interval; once settled it re-probes on
-// the self-heal cadence. Pure, so the policy is unit-testable without timers.
+// not sit at "checking…"/"—" for the full interval; once that quick window is
+// spent — or once a value has settled — it re-probes on the self-heal cadence, so
+// an initial run of failures still recovers when the endpoint/cooldown clears.
+// Pure, so the policy is unit-testable without timers.
 func dueForProbe(settled bool, quickTries int, since time.Duration) bool {
-	if settled {
-		return since >= ipProbeInterval
+	if !settled && quickTries < ipInitialProbeTries {
+		return since >= ipInitialProbeBackoff
 	}
-	return quickTries < ipInitialProbeTries && since >= ipInitialProbeBackoff
+	return since >= ipProbeInterval
 }
 
 // probeIPsLoop keeps the live Your-IP / VPN-IP readings current for conn. It

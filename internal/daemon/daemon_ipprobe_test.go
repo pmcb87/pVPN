@@ -205,7 +205,10 @@ func TestDueForProbe(t *testing.T) {
 		{"settled, due", true, 0, ipProbeInterval, true},
 		{"initial, backoff not elapsed", false, 0, ipInitialProbeBackoff - time.Second, false},
 		{"initial, retry due", false, 1, ipInitialProbeBackoff, true},
-		{"initial, tries exhausted", false, ipInitialProbeTries, ipProbeInterval, false},
+		// Quick window spent without a value: fall through to the self-heal
+		// cadence so a run of initial failures still recovers.
+		{"exhausted, interval elapsed", false, ipInitialProbeTries, ipProbeInterval, true},
+		{"exhausted, interval not elapsed", false, ipInitialProbeTries, ipProbeInterval - time.Second, false},
 	}
 	for _, c := range cases {
 		if got := dueForProbe(c.settled, c.quickTries, c.since); got != c.want {
