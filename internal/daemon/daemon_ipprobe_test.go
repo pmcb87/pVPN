@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,6 +234,72 @@ func TestStoreIPGatesOnConnIdentity(t *testing.T) {
 	if !called {
 		t.Error("storeIP did not write for the live connection")
 	}
+}
+
+// probeIPsLoop must drop pooled idle API connections at the start of a connected
+// episode, before the first probe, so the tunnel-mode probe dials fresh through
+// the tunnel instead of reusing the physical-NIC connection the pre-connect
+// capture left in the pool (which leaves the VPN-IP row stuck at "—"). The
+// refresh must come before the probe, not after.
+func TestProbeIPsLoopRefreshesConnsOnConnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+	record := func(ev string) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}
+
+	d := &Daemon{
+		ctx:          ctx,
+		conn:         vpn.NewConnection(nil, nil),
+		stateOf:      func(*vpn.Connection) vpn.State { return vpn.StateConnected },
+		refreshConns: func() { record("refresh") },
+		locate: func(context.Context) (string, error) {
+			record("probe")
+			return "185.159.157.1", nil
+		},
+	}
+
+	done := make(chan struct{})
+	go func() { d.probeIPsLoop(d.conn); close(done) }()
+
+	// Wait for the first probe to settle the VPN IP, then stop the loop.
+	deadline := time.After(2 * time.Second)
+	for {
+		d.mu.RLock()
+		got := d.vpnIP
+		d.mu.RUnlock()
+		if got == "185.159.157.1" {
+			break
+		}
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatalf("probe loop did not settle VPN IP; events=%v", events)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) < 2 || events[0] != "refresh" || events[1] != "probe" {
+		t.Fatalf("expected a pool refresh immediately before the first probe, got events=%v", events)
+	}
+}
+
+// refreshAPIConns must be a no-op (not a panic) with no seam and no client — the
+// production path exercised by probe unit tests, where d.client is nil.
+func TestRefreshAPIConnsNilClientSafe(t *testing.T) {
+	(&Daemon{}).refreshAPIConns()
 }
 
 func newProbeTestDaemon(t *testing.T) *Daemon {

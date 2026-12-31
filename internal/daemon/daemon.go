@@ -91,9 +91,10 @@ type Daemon struct {
 	// Test seams: when non-nil, used instead of the real Proton location
 	// probes / connection state so unit tests never hit the network and can
 	// drive a connection to StateConnected without a real Connect().
-	locate    func(ctx context.Context) (string, error)                       // direct GetLocation → IP
-	locateVia func(ctx context.Context, conn *vpn.Connection) (string, error) // netstack GetLocationVia → IP
-	stateOf   func(conn *vpn.Connection) vpn.State                            // conn.State() override
+	locate       func(ctx context.Context) (string, error)                       // direct GetLocation → IP
+	locateVia    func(ctx context.Context, conn *vpn.Connection) (string, error) // netstack GetLocationVia → IP
+	stateOf      func(conn *vpn.Connection) vpn.State                            // conn.State() override
+	refreshConns func()                                                          // CloseIdleConnections override
 
 	listener net.Listener
 	sleepMon netEvents
@@ -1477,6 +1478,20 @@ func (d *Daemon) connState(conn *vpn.Connection) vpn.State {
 	return conn.State()
 }
 
+// refreshAPIConns drops pooled idle API connections so the next location probe
+// dials fresh. Honors the refreshConns test seam; otherwise calls the client
+// (and is a no-op when the client is nil, as in probe unit tests). See
+// Client.CloseIdleConnections for why this matters in tunnel mode.
+func (d *Daemon) refreshAPIConns() {
+	if d.refreshConns != nil {
+		d.refreshConns()
+		return
+	}
+	if d.client != nil {
+		d.client.CloseIdleConnections()
+	}
+}
+
 // acceptTunnelVPNIP reports whether a tunnel-mode direct-probe result may be
 // stored as the VPN IP. During a reconnect the tunnel routes drop while the kill
 // switch still passes API IPs out the physical NIC, so a direct probe in flight
@@ -1525,6 +1540,16 @@ func (d *Daemon) probeIPsLoop(conn *vpn.Connection) {
 			return // disconnected or superseded
 		}
 		connected := d.connState(conn) == vpn.StateConnected
+
+		// Start of a connected episode (initial connect or reconnect): drop any
+		// pooled idle API connection before the first probe. The pre-connect
+		// capture opens a keep-alive connection to the API over the physical NIC;
+		// reused after the tunnel is up it no longer has a valid path, so the
+		// tunnel-mode probe stalls or returns the real IP (rejected) and the
+		// VPN-IP row sticks at "—". A fresh dial egresses through the tunnel.
+		if connected && !prevConn {
+			d.refreshAPIConns()
+		}
 
 		// In-place auto-reconnect: re-arm "checking…" and re-probe promptly.
 		if connected && !prevConn && settled {

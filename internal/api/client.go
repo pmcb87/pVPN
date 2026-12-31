@@ -153,6 +153,26 @@ func (c *Client) pinnedDial(base func(ctx context.Context, network, addr string)
 	}
 }
 
+// CloseIdleConnections drops any pooled keep-alive connections on the client's
+// default transport, so the next request dials fresh.
+//
+// The daemon calls this once the tunnel reaches Connected. The tunnel-mode
+// VPN-IP probe and the pre-connect "Your IP" capture both hit /vpn/v1/location
+// over this one transport: the pre-connect call dials the pinned API IP over the
+// physical NIC (the tunnel is not up yet) and leaves that connection idle in the
+// pool. Reused by the first post-connect probe — after the split-default routes
+// now point at the utun — that connection no longer has a valid path, so the
+// probe either stalls or still egresses physically and returns the real IP
+// (which the leak guard then rejects), leaving the VPN-IP row stuck. Dropping the
+// idle connection forces a fresh dial that egresses through the tunnel.
+// CloseIdleConnections (not DisableKeepAlives) is the reliable primitive under
+// HTTP/2, matching the one-shot override transport in doSingleRequestOnce.
+func (c *Client) CloseIdleConnections() {
+	if c.transport != nil {
+		c.transport.CloseIdleConnections()
+	}
+}
+
 // SetPinnedAPIIPs installs a list of pre-resolved IP addresses for the
 // Proton API hostname. Called by the daemon at startup after loading the
 // cached IPs from disk, so the first API request after boot does not
