@@ -2,7 +2,7 @@
 
 Living tracker for the macOS + proxy-mode + profiles work on `pmcb87/pVPN`.
 Design spec: `docs/superpowers/specs/2026-12-13-pvpn-macos-and-proxy-mode-design.md`.
-Last updated: 2026-12-30 (M0–M4 + Richer TUI Tier 1 merged; whole-branch code-review via PR #11; live-probed Your IP / VPN IP via PR #14).
+Last updated: 2026-12-31 (M0–M4 + Richer TUI Tier 1 merged; code-review via PR #11; live-probed IPs via PR #14; tunnel VPN-IP fix via PR #15; whole-fork `/code-review max` hardening backlog opened — see section below).
 
 ## Status at a glance
 - **M0 — platform layer: ✅ DONE & merged** (PR #1). Whole module builds on macOS; zero Linux behaviour change; `build-macos` CI job green. No darwin runtime VPN behaviour yet (stubs).
@@ -13,6 +13,41 @@ Last updated: 2026-12-30 (M0–M4 + Richer TUI Tier 1 merged; whole-branch code-
 - **Richer TUI Tier 1 — ✅ COMPLETE & MERGED** (PR #10 → `main`, merge commit aa6baac). btop-inspired connected Status dashboard (dual-series throughput graph, daemon-only latency sparkline, state-aware footer hotkey bar). TUI-only — no IPC/protocol/daemon change. Full manual walkthrough + screenshot refresh still owed to Patrick (see the Richer TUI section below).
 - **Whole-branch code-review + CI hardening — ✅ MERGED** (PR #11 → `main`, merge commit 0eb6bc7, 2026-12-24). Six `/code-review` findings fixed (1 important + 5 nits) + 3 regression tests, verified by a second review pass; the Linux CI job gained a `GOOS=darwin` cross-build/vet/test-compile step. See the dedicated section below.
 - **Live-probed Your IP / VPN IP — ✅ MERGED** (PR #14 → `main`, 2026-12-30). The Status panel drops the server's *listed* exit IP (metadata that could differ from the real egress) for two live rows probed via Proton's own `/vpn/v1/location`: **VPN IP** (observed egress) and **Your IP** (real IP; a pre-connect snapshot in tunnel mode, live in proxy mode). Spans api (`GetLocationVia`/probe-exempt cooldown) / ipc (`your_ip`/`vpn_ip`/`ip_stats`) / daemon (async probe loop + self-heal, synchronous pre-connect capture) / tui + i18n. **On-device verified 2026-12-30 (proxy mode, Apple silicon, live Proton VPN Plus):** TUI VPN IP matched the via-proxy browser exit and Your IP matched `curl -4`, both exact. A `/code-review max` pass (2 important display bugs incl. a real-IP-leak guard, 1 pre-existing daemon-crash fix, 9 nits) was fixed and re-reviewed; the re-review caught and fixed one self-heal regression. Green on Linux + darwin (`-race`, both arches), golangci-lint clean on both GOOS, `build-macos` CI job green. Spec/plan under `docs/superpowers/`. Tunnel-mode on-device spot-check still owed (VPN IP live + Your IP `(before connect)`).
+- **Tunnel-mode live VPN IP — ✅ MERGED** (PR #15 → `main`, merge commit 573c9c1, 2026-12-31). Tunnel-mode VPN-IP row was stuck at `—`: the post-connect probe reused the keep-alive conn the pre-connect capture opened over the physical NIC, which had no valid path once the tunnel took over routing (stalled, or returned the real IP → rejected by the leak guard). Fix: `Client.CloseIdleConnections()` called from `probeIPsLoop` before the first probe of each connected episode. On-device verified (tunnel): VPN IP matches the through-tunnel browser exit exactly; Your IP shows the pre-connect real addr. This closed the owed tunnel spot-check for the live-IP feature.
+- **🔒 Security & hardening backlog — ⏳ IN PROGRESS** (whole-fork `/code-review max`, 2026-12-31). 15 `important` findings + nit tail. Fixing Batch 1 (urgent + security + stability) first, then Batch 2, then nits. **Full tracked list in the dedicated section below.**
+
+## 🔒 Security & hardening backlog — code-review max (2026-12-31)
+Whole-fork `/code-review max` (working tree clean, so the whole fork-vs-upstream delta was the target; ~24k lines / 168 files). 15 `important` findings + a nit tail; a representative sample spot-verified against source first-hand (CA expiry decoded, kill-switch non-atomic, macOS live-KS black-hole, Stats nil-deref all confirmed). **Each item is re-verified against the code immediately before its fix.** Order: Batch 1 (urgent + security + stability) → Batch 2 (robustness) → nits.
+
+### Batch 1 — urgent + security + stability (DOING FIRST)
+- [ ] **#8 🔴 URGENT — embedded ProtonVPN Root CA expires 2027-02-15 14:38 UTC** (`internal/vpn/localagent.go:17`). ~46 days from 2026-12-31. Tunnel mode verifies Local Agent mTLS against this root → all tunnel connects fail after that date. Fix needs Proton's current root CA from their official distribution. (Decoded + confirmed.)
+- [ ] **#1 🔴 kill switch not an atomic swap** (`internal/vpn/killswitch.go:42` Enable; macOS `killswitch_darwin.go:106`). Enable→Disable (nft delete table) then re-applies in a separate nft process → no-drop-policy window every connect/reconnect → cleartext leak. Fix: single atomic nft `-f` transaction (Linux); drop the macOS pre-flush (pfctl anchor replace is already atomic). (Confirmed.)
+- [ ] **#2 🔴 preboot KS has no `forward` chain** (`internal/vpn/preboot.go:236`). Forwarded container/VM traffic bypasses the KS the whole boot window. Fix: add the drop-policy forward chain runtime buildRules has.
+- [ ] **#3 🔴 NM DNS silently succeeds with no DNS** (`internal/network/nm.go:103`) when resolv.conf is owned by another manager (Tailscale) → DNS leaks all session. Fix: fail closed, or routing-domain DNS.
+- [ ] **#4 🔴 macOS live kill-switch toggle black-holes traffic** (`internal/vpn/connection.go:942`). SetKillSwitch(true) never calls SetTunnelInterface → pf drops utun egress, UI still shows Connected. Fix: SetTunnelInterface after Enable. (Confirmed.)
+- [ ] **#15 🔴 session store group-readable + machine-id-derived key** (`internal/api/session.go:61`). Any admin-group local process can decrypt tokens + Ed25519 key. Fix: root-only 0600 + expose state to TUI via IPC, or derive key from a real secret.
+- [ ] **#5 🔴 netstackTunnel.Stats() nil-deref race → daemon crash** (`internal/vpn/netstacktunnel.go:136` vs cleanup() :197). Fix: own mutex across read + teardown. Same pattern in stealth TLSBind + darwinRouter. (Confirmed.)
+- [ ] **#6 🔴 d.cfg data race** (`internal/config/config.go:336` Reload whole-struct overwrite vs concurrent reads). Fix: guard d.cfg with a mutex / snapshot under lock.
+- [ ] **#7 🔴 disconnect racing in-flight connect is lost** (`internal/daemon/daemon.go:1071`) → Connected after an explicit disconnect. Fix: cmdDisconnect takes connectMu, or a disconnect-requested flag doConnect checks.
+- [ ] **#10 🔴 macOS partial-route leak on connect failure** (`internal/vpn/router_darwin.go:103`). Orphaned router leaves `::/1 reject` blackholing IPv6. Fix: delete r.added on Up() error.
+
+### Batch 2 — resource leaks / robustness (AFTER Batch 1)
+- [ ] **#9** DirectBackend leaves resolv.conf at dead 10.2.0.1 after disconnect (`internal/network/direct.go:72`).
+- [ ] **#11** broadcast() blocking write under clientsMu.RLock freezes all push events (`internal/daemon/daemon.go:1317`).
+- [ ] **#12** proxy relay no deadlines → goroutine/FD leak per idle half-open conn (`internal/proxy/socks5.go:128`; relay.go untracked relays).
+- [ ] **#13** macOS pf enable-ref leaked per reconnect (`internal/vpn/connection.go:389`) — pf left globally enabled. (Known M2 tech-debt.)
+- [ ] **#14** IPC client Do() no timeout holding c.mu → hung daemon freezes every client incl. disconnect (`internal/ipc/client.go:105`).
+
+### Nits (triage after Batch 2)
+- [ ] Linux killswitch Disable() swallows nft error (returns nil on real failure).
+- [ ] sysctl.go hardening not reverted on crash; `old==want` save-guard poisons restore baseline.
+- [ ] Reconnect skips post-connect VerifyKillSwitch; Enable clears preboot marker before rewrite (crash window).
+- [ ] TUI: duplicate tick/poll loops (no dedup, grow across reconnects); failed connect stuck on "Connecting"; profile-connect errors never render; `servers.go:478` Reload discards unsaved KS toggle; 2FA input echoes cleartext.
+- [ ] api: `client.go:724` c.uid read outside mutex; `client.go:612` unbounded io.ReadAll; 2xx body `Code` never checked / Submit2FA discards response; dead CertRefresher (race + Stop deadlock); Logout uses `/auth/v4` (maybe wrong path).
+- [ ] daemon `sleep.go:84` unguarded close(m.stop); startup race on sleepMon/netMon/listener if a signal hits in the first µs of Run.
+- [ ] IPC has no correlation IDs (FIFO desync risk on phantom respCh); install.sh skips checksum when SHA256SUMS absent; connection.go SetKillSwitch holds c.mu across blocking DNS+exec.
+
+**Not bugs (agreed with review):** stealth `InsecureSkipVerify` is by-design — the outer TLS is obfuscation only; WireGuard's Noise handshake with the pinned server key is the real security.
 
 ## M1 — proxy mode (SOCKS5/HTTP over in-process WireGuard on netstack)
 Spec §6.3–6.5, §7. Usable result: proxy works on macOS (and Linux) via `socks5h://` / HTTP.
