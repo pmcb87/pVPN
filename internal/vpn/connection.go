@@ -128,6 +128,20 @@ func (c *Connection) tunnelIfIndex() int {
 	return 0
 }
 
+// activeTunnelName returns the live host-tunnel interface name (utunN on macOS,
+// pvpn0 on Linux), or "" when there is no host tunnel or the active tunnel is a
+// netstack (proxy) tunnel with no OS interface. Mirrors tunnelIfIndex's
+// selection. Caller holds c.mu.
+func (c *Connection) activeTunnelName() string {
+	if c.stealthMgr != nil {
+		return c.stealthMgr.InterfaceName()
+	}
+	if c.wg != nil {
+		return c.wg.InterfaceName()
+	}
+	return ""
+}
+
 // NewConnection creates a new VPN connection manager.
 func NewConnection(client *api.Client, dnsBackend network.DNSBackend) *Connection {
 	return &Connection{
@@ -950,6 +964,22 @@ func (c *Connection) SetKillSwitch(enable bool) error {
 		}
 		if err := ks.Enable(serverIP, apiIPs); err != nil {
 			return err
+		}
+		// Mirror doConnect step 1.5: widen the kill switch to permit the live
+		// tunnel interface. Without this, the macOS pf ruleset is
+		// `block drop out quick all` with no `pass out on <utun>`, so every
+		// in-tunnel packet is dropped and the connection black-holes while the
+		// UI still shows Connected (the allowed WG keepalive keeps the handshake
+		// healthy, so the monitor never reconnects). No-op on Linux (nft already
+		// allows the fixed interface name) and in proxy mode (netstack has no OS
+		// interface, so the name is "").
+		if setter, ok := ks.(interface{ SetTunnelInterface(string) error }); ok {
+			if name := c.activeTunnelName(); name != "" {
+				if err := setter.SetTunnelInterface(name); err != nil {
+					ks.Disable()
+					return fmt.Errorf("kill switch: allow tunnel interface %s: %w", name, err)
+				}
+			}
 		}
 		c.ks = ks
 		c.lastKillSwitch = true

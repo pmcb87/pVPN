@@ -65,6 +65,49 @@ func TestNetstackTunnelLifecycle(t *testing.T) {
 	}
 }
 
+func TestNetstackTunnelStatsCloseRace(t *testing.T) {
+	// Regression for the Stats()/cleanup() nil-deref race: the monitor polls
+	// Stats() (and dialers call Net()) while Disconnect runs cleanup() on
+	// another goroutine. Before the mutex fix, cleanup niling wgDev between
+	// Stats's nil-check and its deref panicked the daemon. Run under -race.
+	nt, err := newNetstackTunnel("wireguard", nil)
+	if err != nil {
+		t.Fatalf("newNetstackTunnel: %v", err)
+	}
+	if err := nt.Up(&TunnelConfig{
+		PrivateKey: testKey(0x11),
+		PublicKey:  testKey(0x22),
+		Endpoint:   "127.0.0.1:51820",
+		Address:    DefaultVPNAddress,
+		Protocol:   "wireguard",
+	}); err != nil {
+		t.Fatalf("Up: %v", err)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = nt.Stats()
+				_ = nt.Net()
+			}
+		}
+	}()
+
+	time.Sleep(2 * time.Millisecond) // let the poller get going
+	if err := nt.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond) // keep polling against the torn-down tunnel
+	close(stop)
+	<-done
+}
+
 func TestNetstackTunnelBadKey(t *testing.T) {
 	nt, _ := newNetstackTunnel("wireguard", nil)
 	err := nt.Up(&TunnelConfig{PrivateKey: "nope", PublicKey: testKey(1), Endpoint: "127.0.0.1:1", Address: DefaultVPNAddress})

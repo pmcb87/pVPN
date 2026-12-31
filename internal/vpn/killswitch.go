@@ -40,29 +40,18 @@ func newLinuxKillSwitch() (*linuxKillSwitch, error) {
 // during reconnect without needing DNS (which is tunnel-scoped under the
 // kill switch — see F-1 fix).
 func (ks *linuxKillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
-	// Remove any existing rules first (idempotent)
-	ks.Disable()
-
-	rules := buildRules(serverIP)
+	// Apply the whole ruleset in ONE `nft -f -` transaction so the table — and
+	// therefore the default-drop policy — is never absent mid-swap. Previously
+	// Enable called Disable() (`nft delete table`) and then loaded the new
+	// ruleset in a SEPARATE process, and seeded the API IPs in yet more separate
+	// processes: every connect/reconnect opened a brief window with no drop
+	// policy at all, during which traffic could leak in cleartext over the
+	// physical NIC. buildEnableScript does add+delete+recreate+seed atomically.
+	script := buildEnableScript(serverIP, apiIPs)
 	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(rules)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft apply failed: %w: %s", err, string(output))
-	}
-
-	// Pre-seed the reconnect set with the resolved API IPs. These must be
-	// added AFTER the table exists (buildRules creates the set) but before
-	// the daemon ever needs to hit the API while the tunnel is down.
-	for _, ip := range apiIPs {
-		v4 := ip.To4()
-		if v4 == nil {
-			continue // set is ipv4_addr only
-		}
-		nft := fmt.Sprintf("add element inet %s %s { %s }", tableName, reconnectSet, v4.String())
-		if out, err := exec.Command("nft", nft).CombinedOutput(); err != nil {
-			return fmt.Errorf("seed api IP %s: %w: %s", v4, err, string(out))
-		}
 	}
 
 	ks.enabled = true
@@ -78,6 +67,34 @@ func (ks *linuxKillSwitch) Enable(serverIP net.IP, apiIPs []net.IP) error {
 	}
 
 	return nil
+}
+
+// buildEnableScript returns a single nftables script that atomically replaces
+// the kill-switch table and seeds the reconnect set, for one `nft -f -`.
+//
+// `add table` followed by `delete table` makes the delete safe when the table
+// does not yet exist (first connect) and a no-op refresh when it does; the whole
+// file is applied as one transaction, so there is never an instant with the
+// table — and therefore the drop policy — absent. The API IPs are seeded in the
+// SAME transaction so there is also never a window where the table exists but
+// the reconnect allowlist is empty.
+func buildEnableScript(serverIP net.IP, apiIPs []net.IP) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table inet %s\n", tableName)
+	fmt.Fprintf(&b, "delete table inet %s\n", tableName)
+	b.WriteString(buildRules(serverIP))
+	b.WriteString("\n")
+
+	var ips []string
+	for _, ip := range apiIPs {
+		if v4 := ip.To4(); v4 != nil { // set is ipv4_addr only
+			ips = append(ips, v4.String())
+		}
+	}
+	if len(ips) > 0 {
+		fmt.Fprintf(&b, "add element inet %s %s { %s }\n", tableName, reconnectSet, strings.Join(ips, ", "))
+	}
+	return b.String()
 }
 
 // Disable removes the kill switch rules and clears the persisted preboot

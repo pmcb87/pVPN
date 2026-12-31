@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -25,6 +26,11 @@ const (
 // netstackTunnel is a Tunnel backed by wireguard-go running on a gVisor
 // netstack. There is no OS network interface; callers dial through Net().
 type netstackTunnel struct {
+	// mu guards the teardown-mutable handles (wgDev, net, bind, tunDev) so a
+	// concurrent reader — the monitor's ~10s Stats() poll, or a dialer via
+	// Net() — cannot observe a field mid-nil during Down()/cleanup() and
+	// nil-deref. localV4/onLog are set once in Up and never cleared.
+	mu      sync.Mutex
 	tunDev  tun.Device
 	wgDev   *device.Device
 	net     *netstack.Net
@@ -103,7 +109,9 @@ func (t *netstackTunnel) Up(cfg *TunnelConfig) error {
 
 	wgDev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelError, "wg-proxy: "))
 
+	t.mu.Lock()
 	t.tunDev, t.wgDev, t.net, t.bind, t.localV4 = tunDev, wgDev, netDev, bind, local
+	t.mu.Unlock()
 
 	if err := wgDev.IpcSet(uapi); err != nil {
 		_ = t.cleanup()
@@ -117,8 +125,13 @@ func (t *netstackTunnel) Up(cfg *TunnelConfig) error {
 	return nil
 }
 
-// Net returns the netstack handle to dial through (nil before Up).
-func (t *netstackTunnel) Net() *netstack.Net { return t.net }
+// Net returns the netstack handle to dial through (nil before Up or after
+// teardown). Guarded so a dialer cannot race cleanup() niling the field.
+func (t *netstackTunnel) Net() *netstack.Net {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.net
+}
 
 // LocalV4 returns the tunnel's own IPv4 address (zero value before Up). It is
 // used as the source address when binding tunnel-side UDP sockets, so gVisor
@@ -133,11 +146,19 @@ func (t *netstackTunnel) Close() error { return t.cleanup() }
 
 // Stats reads peer counters from wireguard-go's UAPI.
 func (t *netstackTunnel) Stats() (*PeerStats, error) {
-	if t.wgDev == nil {
+	// Snapshot the device under the lock so a concurrent cleanup() niling
+	// t.wgDev cannot turn the check-then-deref below into a nil-pointer panic
+	// (the monitor polls Stats() every ~10s while Disconnect runs cleanup on
+	// another goroutine). A device closed after this point just makes
+	// IpcGetOperation return an error, not crash.
+	t.mu.Lock()
+	dev := t.wgDev
+	t.mu.Unlock()
+	if dev == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	var buf strings.Builder
-	if err := t.wgDev.IpcGetOperation(&buf); err != nil {
+	if err := dev.IpcGetOperation(&buf); err != nil {
 		return nil, fmt.Errorf("ipc get: %w", err)
 	}
 	st := &PeerStats{}
@@ -170,20 +191,32 @@ func (t *netstackTunnel) IfIndex() int { return 0 }
 
 // cleanup is idempotent.
 func (t *netstackTunnel) cleanup() error {
+	// Snapshot and clear the handles under the lock so concurrent readers
+	// (Stats/Net) see a consistent all-or-nothing teardown, then do the
+	// blocking closes OUTSIDE the lock (wgDev.Close waits for workers; holding
+	// the lock across it would stall Stats/Net for up to netstackCloseWait).
+	t.mu.Lock()
+	bind := t.bind
+	wgDev := t.wgDev
+	tunDev := t.tunDev
+	t.bind = nil
+	t.wgDev = nil
+	t.net = nil
+	t.tunDev = nil
+	t.mu.Unlock()
+
 	var firstErr error
 
 	// Close the bind first to unblock readers (e.g. stuck TLS reads) before
 	// wgDev.Close() waits for its workers.
-	if t.bind != nil {
-		if err := t.bind.Close(); err != nil {
+	if bind != nil {
+		if err := bind.Close(); err != nil {
 			firstErr = err
 		}
-		t.bind = nil
 	}
 
-	ownedByDevice := t.wgDev != nil
-	if t.wgDev != nil {
-		wgDev := t.wgDev
+	ownedByDevice := wgDev != nil
+	if wgDev != nil {
 		done := make(chan struct{})
 		go func() {
 			wgDev.Close()
@@ -194,20 +227,15 @@ func (t *netstackTunnel) cleanup() error {
 		case <-time.After(netstackCloseWait):
 			t.log("wireguard device close timed out")
 		}
-		t.wgDev = nil
 	}
 
 	// wgDev.Close() closes the TUN device itself; closing it again panics in
 	// netstack. Only close it directly if no wireguard device took ownership.
-	if t.tunDev != nil {
-		if !ownedByDevice {
-			if err := t.tunDev.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
+	if tunDev != nil && !ownedByDevice {
+		if err := tunDev.Close(); err != nil && firstErr == nil {
+			firstErr = err
 		}
-		t.tunDev = nil
 	}
-	t.net = nil
 	return firstErr
 }
 

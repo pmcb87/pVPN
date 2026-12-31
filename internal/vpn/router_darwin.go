@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -25,6 +26,13 @@ import (
 // follow of §8.2 step 5: on a network change it moves the server host
 // route onto the new physical gateway.
 type darwinRouter struct {
+	// mu guards the mutable routing state below. RefreshLAN runs on the
+	// network-change monitor goroutine and mutates added/hostRoute/oldGW while
+	// Down (teardown) nils them and Up installs them — without this the three
+	// race (a daemon crash on a net change during disconnect). Held across the
+	// route-socket I/O in Up/Down/RefreshLAN so their route operations cannot
+	// interleave; writeRoute touches none of these fields, so that is safe.
+	mu        sync.Mutex
 	onLog     func(string)
 	serverIP  net.IP
 	oldGW     net.IP
@@ -85,6 +93,9 @@ func (r *darwinRouter) writeRoute(m *route.RouteMessage) error {
 // Each successfully written message is appended to r.added so Down()
 // removes precisely this set (spec §8.2).
 func (r *darwinRouter) Up(tunnelIf string, serverIP net.IP) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	gw, idx, ok := parseDefaultGateway()
 	if !ok {
 		return fmt.Errorf("no IPv4 default route; network is down")
@@ -101,6 +112,14 @@ func (r *darwinRouter) Up(tunnelIf string, serverIP net.IP) error {
 	plan := tunnelRoutePlan(serverIP, gw, r.utunIdx)
 	for _, m := range plan {
 		if err := r.writeRoute(m); err != nil {
+			// Roll back the routes already installed so a partially-applied
+			// plan does not leak. doConnect stores the router in c.routes only
+			// AFTER Up() returns nil, so on failure teardown never calls Down()
+			// — without this, a reject route added before the failure (e.g.
+			// `::/1 reject`) would blackhole half of IPv6 until reboot. Down()
+			// deletes exactly r.added and is idempotent (ESRCH swallowed).
+			// downLocked (not Down) because we already hold r.mu.
+			_ = r.downLocked()
 			return err
 		}
 		r.added = append(r.added, m)
@@ -118,6 +137,14 @@ func (r *darwinRouter) Up(tunnelIf string, serverIP net.IP) error {
 // the kernel already purged (e.g. the utun interface routes when the utun
 // is torn down) are not treated as errors.
 func (r *darwinRouter) Down() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.downLocked()
+}
+
+// downLocked is Down's body; the caller must hold r.mu. Up's rollback path
+// calls it directly because it already holds the lock.
+func (r *darwinRouter) downLocked() error {
 	var firstErr error
 	for _, m := range r.added {
 		if err := r.writeRoute(withType(m, unix.RTM_DELETE)); err != nil && firstErr == nil {
@@ -136,6 +163,9 @@ func (r *darwinRouter) Down() error {
 // NIC. The split-default and v6-reject routes point at the utun and do not
 // depend on the physical gateway, so they are left untouched.
 func (r *darwinRouter) RefreshLAN() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	gw, idx, ok := parseDefaultGateway()
 	if !ok {
 		return
